@@ -466,19 +466,19 @@ impl Main {
         at(ui, Rect::from_min_max(pos2(bar.left() + left, bar.top()), pos2(bar.right() - side, bar.bottom())), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let wordmark = layout(ui, "Lumen", Weight::Bold, 21.0, TEXT, 120.0, 1);
+                // The way back takes the place of the name, so that the tabs stay where they are.
+                let (rect, response) = ui.allocate_exact_size(vec2(wordmark.size().x, 36.0), Sense::click());
                 if self.stack.len() > 1 {
-                    if icon_button(ui, icon::CARET_LEFT, 36.0, "Back", true, false).clicked() {
+                    let place = Rect::from_min_size(rect.min, Vec2::splat(36.0));
+                    if at(ui, place, |ui| icon_button(ui, icon::CARET_LEFT, 36.0, "Back", true, false)).clicked() || response.clicked() {
                         self.cx.actions.push(Action::Back);
                     }
-                    ui.add_space(12.0);
                 } else {
-                    ui.add_space(-4.0);
-                }
-                let wordmark = layout(ui, "Lumen", Weight::Bold, 21.0, TEXT, 120.0, 1);
-                let (rect, response) = ui.allocate_exact_size(wordmark.size(), Sense::click());
-                ui.painter().galley(rect.min, wordmark, TEXT);
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    select = Some(Tab::Home);
+                    ui.painter().galley(pos2(rect.left(), rect.center().y - wordmark.size().y / 2.0), wordmark, TEXT);
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        select = Some(Tab::Home);
+                    }
                 }
                 ui.add_space(24.0);
 

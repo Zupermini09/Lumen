@@ -202,6 +202,8 @@ impl Engine for MpvEngine {
             ("input-vo-keyboard", "no"),
             ("idle", "yes"),
             ("cache", "yes"),
+            // Otherwise a jump starts up to ten seconds early to find the line that is on screen, which has to be downloaded.
+            ("demuxer-mkv-subtitle-preroll", "no"),
             ("demuxer-max-bytes", "128MiB"),
             ("demuxer-max-back-bytes", "32MiB"),
             ("audio-client-name", "Lumen"),
@@ -506,6 +508,11 @@ impl Playback for MpvPlayback {
     fn set_track(&self, kind: TrackKind, id: Option<i64>) {
         let name = if kind == TrackKind::Audio { "aid" } else { "sid" };
         self.set(name, &id.map_or("no".to_string(), |i| i.to_string()));
+        if id.is_some() {
+            // To fill in the new track mpv goes back in the file and downloads what it already had once more, which takes
+            // long for a large film. A jump to where we are makes it start from here.
+            self.command(&["seek", "0", "relative+exact"]);
+        }
     }
 
     fn add_subtitle(&self, url: &str) {

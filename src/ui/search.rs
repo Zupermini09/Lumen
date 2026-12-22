@@ -53,7 +53,7 @@ impl Page for Search {
                 ui.add_space(side);
                 let width = (ui.available_width() - side).min(720.0);
                 let edit = eframe::egui::TextEdit::singleline(&mut self.text)
-                    .hint_text(eframe::egui::RichText::new("Films, shows and episodes").color(FAINT))
+                    .hint_text(eframe::egui::RichText::new("Movies, shows and episodes").color(FAINT))
                     .font(Weight::Semibold.font(30.0))
                     .margin(eframe::egui::Margin::symmetric(0, 6))
                     .desired_width(width)

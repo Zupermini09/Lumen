@@ -363,11 +363,22 @@ impl MediaSource {
         self.media_streams.iter().filter(move |s| s.kind == kind)
     }
 
-    /// Every track of a kind by the name people know it by. Two that would sound the same get their full names.
+    /// Every track of a kind by the name people know it by. Two that would sound the same get their full names, or
+    /// numbers when those are the same too.
     pub fn track_names(&self, kind: &str) -> Vec<(i32, String)> {
         let short: Vec<String> = self.streams(kind).map(Stream::short_label).collect();
-        let once = |name: &String| short.iter().filter(|n| *n == name).count() == 1;
-        self.streams(kind).zip(&short).map(|(s, name)| (s.index, if once(name) { name.clone() } else { s.label() })).collect()
+        let full: Vec<String> = self.streams(kind).map(Stream::label).collect();
+        let once = |names: &[String], name: &String| names.iter().filter(|n| *n == name).count() == 1;
+        let name = |i: usize| {
+            if once(&short, &short[i]) {
+                short[i].clone()
+            } else if once(&full, &full[i]) {
+                full[i].clone()
+            } else {
+                format!("{} {}", short[i], short[..=i].iter().filter(|n| **n == short[i]).count())
+            }
+        };
+        self.streams(kind).enumerate().map(|(i, s)| (s.index, name(i))).collect()
     }
 
     pub fn video(&self) -> Option<&Stream> {
@@ -418,6 +429,9 @@ mod tests {
         };
         let names: Vec<String> = source.track_names("Audio").into_iter().map(|(_, n)| n).collect();
         assert_eq!(names, ["Danish, 5.1", "Commentary, English, Stereo", "English - DTS - 5.1", "English - AAC - 5.1", "SUBRIP"]);
+        let twice = MediaSource { media_streams: vec![stream(1, "Spanish - SUBRIP"), stream(2, "Danish - SUBRIP"), stream(3, "Spanish - SUBRIP")], ..Default::default() };
+        let names: Vec<String> = twice.track_names("Audio").into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names, ["Spanish 1", "Danish", "Spanish 2"]);
     }
 
     #[test]

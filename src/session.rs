@@ -10,12 +10,18 @@ use crate::jellyfin::playback::{Plan, PlanError, PlanRequest, Report, ReportKind
 use crate::jellyfin::{Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
 use crate::player::{EngineKind, EngineProblem, Engines, FrameSink, OpenRequest, Phase, Playback, TrackKind};
 
+/// Why VLC gave up on a video that did play.
+const TOO_SLOW: &str = "too heavy for this computer";
 /// Opening a large file over a slow line takes a while; a player that hangs takes forever.
 const START_LIMIT: Duration = Duration::from_secs(40);
 /// Sound but no picture for this long means the picture is not coming.
 const PICTURE_LIMIT: Duration = Duration::from_secs(8);
 /// The same while the server converts, which takes it a while to begin.
 const CONVERTED_PICTURE_LIMIT: Duration = Duration::from_secs(25);
+/// Waiting for the network this long, jumps aside, means the connection is too slow for the video.
+const STALL_LIMIT: Duration = Duration::from_secs(10);
+/// Filling up after a jump is normal.
+const AFTER_JUMP: Duration = Duration::from_secs(15);
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +180,11 @@ pub struct Session {
     position_ms: i64,
     length_ms: i64,
     seek_target: Option<(i64, Instant)>,
+    /// When playback last jumped or changed tracks.
+    jumped: Instant,
+    /// How long it has stood still for the network, and when that was last added to.
+    stalled: Duration,
+    stall_seen: Option<Instant>,
     paused: bool,
     pub volume: u32,
     pub muted: bool,
@@ -182,6 +193,8 @@ pub struct Session {
     pub audio_delay_ms: i64,
     reported: Option<Instant>,
     announced: bool,
+    /// Once is enough to hear that VLC does not work.
+    told_backup: bool,
     reconnects: u32,
     pub segments: Vec<Segment>,
     segments_loading: Option<Receiver<Vec<Segment>>>,
@@ -208,6 +221,9 @@ impl Session {
             max_bitrate: settings.max_bitrate,
             position_ms: start_ms,
             seek_target: None,
+            jumped: Instant::now(),
+            stalled: Duration::ZERO,
+            stall_seen: None,
             paused: false,
             volume: settings.volume,
             muted: false,
@@ -216,6 +232,7 @@ impl Session {
             audio_delay_ms: 0,
             reported: None,
             announced: false,
+            told_backup: false,
             reconnects: 0,
             segments: Vec::new(),
             segments_loading: Some(segments_loading),
@@ -326,6 +343,20 @@ impl Session {
             self.set_initial_tracks();
         }
         let Stage::Running(run) = &mut self.stage else { return };
+        if run.opened.playback.too_slow() && !run.opened.plan.converted && !self.remaining.is_empty() {
+            self.move_on(TOO_SLOW.into());
+            return;
+        }
+        let stalling = run.opened.playback.buffering() && !self.paused && self.jumped.elapsed() > AFTER_JUMP;
+        let can_convert = video && !run.opened.plan.converted;
+        let before = std::mem::replace(&mut self.stall_seen, stalling.then(Instant::now));
+        if let (true, Some(before)) = (stalling && self.stalled < STALL_LIMIT, before) {
+            self.stalled += before.elapsed();
+            if self.stalled >= STALL_LIMIT && can_convert {
+                self.say("Your connection is slow for this video. A lower quality will play better.");
+            }
+        }
+        let Stage::Running(run) = &mut self.stage else { return };
         let length = run.opened.playback.length_ms();
         if length > 0 {
             self.length_ms = length;
@@ -362,6 +393,8 @@ impl Session {
     }
 
     fn on_started(&mut self) {
+        self.jumped = Instant::now();
+        self.stalled = Duration::ZERO;
         let Stage::Running(run) = &self.stage else { return };
         let step = run.opened.step;
         let player = run.opened.playback.as_ref();
@@ -374,9 +407,14 @@ impl Session {
         }
         log::info!("playing with {} (hardware: {}, converted: {})", step.engine.name(), step.hardware, run.opened.plan.converted);
         let engine_failed = self.history.iter().any(|(s, _)| s.engine == EngineKind::Vlc);
-        if step.convert && !self.history.is_empty() {
+        let slow = matches!(self.history.iter().rfind(|(s, _)| s.engine == EngineKind::Vlc), Some((_, Trouble::Playback(r))) if r == TOO_SLOW);
+        if step.convert && slow {
+            self.say("This video is too heavy for this computer, so your server is converting it");
+        } else if step.engine == EngineKind::Mpv && slow {
+            self.say("This video is too heavy for VLC on this computer, so Lumen is using mpv");
+        } else if step.convert && !self.history.is_empty() {
             self.say("This file did not play directly, so your server is converting it");
-        } else if step.engine == EngineKind::Mpv && engine_failed {
+        } else if step.engine == EngineKind::Mpv && engine_failed && !std::mem::replace(&mut self.told_backup, true) {
             self.say("VLC is not working, so Lumen is using mpv");
         }
         if !self.announced {
@@ -533,8 +571,12 @@ impl Session {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
+        self.jumped = Instant::now();
         self.paused = paused;
-        if let Stage::Running(run) = &self.stage {
+        // While it still opens this waits for the first picture (see on_started), or that would never come.
+        if let Stage::Running(run) = &self.stage
+            && run.started.is_some()
+        {
             run.opened.playback.set_paused(paused);
             self.report(ReportKind::Progress);
         }
@@ -544,6 +586,7 @@ impl Session {
         let end = if self.length_ms > 0 { self.length_ms - 1000 } else { i64::MAX };
         let target = ms.clamp(0, end.max(0));
         self.position_ms = target;
+        self.jumped = Instant::now();
         if let Stage::Running(run) = &mut self.stage {
             run.opened.playback.seek(target);
             if run.started.is_none() {

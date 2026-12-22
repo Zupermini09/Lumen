@@ -73,6 +73,10 @@ pub trait Playback: Send {
     fn time_ms(&self) -> i64;
     fn length_ms(&self) -> i64;
     fn buffering(&self) -> bool;
+    /// The computer cannot keep up, and the picture suffers.
+    fn too_slow(&self) -> bool {
+        false
+    }
     fn set_paused(&self, paused: bool);
     fn seek(&self, ms: i64);
     fn set_volume(&self, percent: u32, muted: bool);

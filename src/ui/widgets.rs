@@ -218,7 +218,8 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.is_pointer_button_down_on(), 0.12);
     ui.painter().circle_filled(rect.center(), size / 2.0, white(if filled { 0.14 } else { 0.0 } + hover * 0.12));
-    let weight = if lit { Weight::Icon } else { Weight::Line };
+    // A filled tick is a box.
+    let weight = if lit && glyph != icon::CHECK { Weight::Icon } else { Weight::Line };
     let color = if lit { GLOW } else { TEXT };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, weight.font(size * 0.48), color);
     focus_ring(ui, &response, rect, size / 2.0);
@@ -570,6 +571,7 @@ pub fn message(ui: &mut Ui, glyph: &str, title: &str, text: &str, button: Option
         ui.label(egui::RichText::new(glyph).font(Weight::Line.font(44.0)).color(FAINT));
         ui.add_space(6.0);
         ui.label(egui::RichText::new(title).font(Weight::Semibold.font(22.0)));
+        ui.add_space(4.0);
         ui.label(egui::RichText::new(text).size(15.0).color(DIM));
         if let Some(button) = button {
             ui.add_space(14.0);

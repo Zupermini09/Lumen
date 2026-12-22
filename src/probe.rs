@@ -94,6 +94,7 @@ pub fn run() -> Option<i32> {
 pub struct Screenshot {
     file: PathBuf,
     begin: Instant,
+    after: Duration,
     asked: bool,
 }
 
@@ -105,12 +106,13 @@ impl Screenshot {
     }
 
     fn new(file: PathBuf) -> Self {
-        Self { file, begin: Instant::now(), asked: false }
+        let seconds = std::env::args().skip_while(|a| a != "--seconds").nth(1).and_then(|s| s.parse().ok()).unwrap_or(3);
+        Self { file, begin: Instant::now(), after: Duration::from_secs(seconds), asked: false }
     }
 
     pub fn update(&mut self, ctx: &egui::Context) {
         ctx.request_repaint_after(Duration::from_millis(100));
-        if !self.asked && self.begin.elapsed() > Duration::from_secs(3) {
+        if !self.asked && self.begin.elapsed() > self.after {
             self.asked = true;
             let (file, closing) = (self.file.clone(), ctx.clone());
             ctx.request_screenshot(move |shot| {

@@ -144,8 +144,8 @@ impl SettingsPage {
 
         group(ui, "Sound and subtitles");
         for (title, text, value) in [
-            ("Spoken language", "Picked when a film has it.", &mut s.audio_language),
-            ("Subtitle language", "Picked when a film has it.", &mut s.subtitle_language),
+            ("Spoken language", "Picked when a movie has it.", &mut s.audio_language),
+            ("Subtitle language", "Picked when a movie has it.", &mut s.subtitle_language),
         ] {
             line(ui, title, text, |ui| {
                 let current = LANGUAGES.iter().find(|(code, _)| value.as_deref() == Some(*code)).map_or("As on the server", |(_, n)| n);

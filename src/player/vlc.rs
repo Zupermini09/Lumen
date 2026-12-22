@@ -2,7 +2,7 @@
 //! drawn by our renderer, which gives one code path on every system, controls drawn over the video, and HDR handling
 //! that VLC itself does not offer here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -181,6 +181,30 @@ struct LogState {
     format: Option<FormatFn>,
     _format_library: Option<Library>,
     errors: Mutex<Vec<String>>,
+    drops: Mutex<Drops>,
+}
+
+/// Frames VLC threw away undecoded because the computer is too slow. Others build on them, so a few of those a second
+/// turn the picture into garbage. A single burst, as after a jump, passes by itself.
+#[derive(Default)]
+struct Drops(VecDeque<Instant>);
+
+impl Drops {
+    const WINDOW: Duration = Duration::from_secs(5);
+    const BURST: Duration = Duration::from_millis(1500);
+    /// A second of film.
+    const LIMIT: usize = 24;
+
+    fn add(&mut self, now: Instant) {
+        self.0.push_back(now);
+        if self.0.len() > Self::LIMIT {
+            self.0.pop_front();
+        }
+    }
+
+    fn too_many(&self, now: Instant) -> bool {
+        self.0.len() == Self::LIMIT && now.duration_since(self.0[0]) < Self::WINDOW && self.0[Self::LIMIT - 1] - self.0[0] > Self::BURST
+    }
 }
 
 impl LogState {
@@ -190,20 +214,23 @@ impl LogState {
             unsafe extern "C" {
                 fn vsnprintf(buffer: *mut c_char, size: usize, format: *const c_char, args: Ptr) -> c_int;
             }
-            Self { format: Some(vsnprintf), _format_library: None, errors: Mutex::default() }
+            Self { format: Some(vsnprintf), _format_library: None, errors: Mutex::default(), drops: Mutex::default() }
         }
         #[cfg(windows)]
         {
             // VLC is built against msvcrt, so its format strings are meant for this function.
             let library = unsafe { Library::new("msvcrt.dll") }.ok();
             let format = library.as_ref().and_then(|l| unsafe { l.get::<FormatFn>(b"_vsnprintf\0") }.ok().map(|f| *f));
-            Self { format, _format_library: library, errors: Mutex::default() }
+            Self { format, _format_library: library, errors: Mutex::default(), drops: Mutex::default() }
         }
     }
 }
 
 unsafe extern "C" fn on_log(data: Ptr, level: c_int, _context: *const c_void, format: *const c_char, args: Ptr) {
     let state = unsafe { &*(data as *const LogState) };
+    if !format.is_null() && unsafe { CStr::from_ptr(format) }.to_bytes().ends_with(b"late frames, dropping frame") {
+        state.drops.lock().unwrap().add(Instant::now());
+    }
     let verbose = log::log_enabled!(log::Level::Debug);
     if level < LOG_ERROR && !verbose {
         return;
@@ -326,6 +353,7 @@ impl Engine for VlcEngine {
     fn open(&self, request: &OpenRequest, sink: Arc<FrameSink>) -> Result<Box<dyn Playback>, String> {
         let api = &self.vlc.api;
         self.vlc.log.errors.lock().unwrap().clear();
+        self.vlc.log.drops.lock().unwrap().0.clear();
         let url = CString::new(request.url.as_str()).map_err(|_| "bad address")?;
         let mut options = vec![":network-caching=2000".to_string(), ":http-reconnect".into()];
         if request.start_ms > 0 {
@@ -591,6 +619,7 @@ struct Snapshot {
     audio: Vec<Track>,
     subtitles: Vec<Track>,
     buffering: bool,
+    too_slow: bool,
 }
 
 /// The side the interface talks to: everything here returns at once, whatever VLC is doing.
@@ -602,7 +631,7 @@ struct VlcPlayback {
 impl VlcPlayback {
     fn new(player: VlcPlayer) -> Self {
         let (commands, receiver) = channel();
-        let snapshot = Arc::new(Mutex::new(Snapshot { phase: Phase::Opening, time: 0, length: 0, audio: Vec::new(), subtitles: Vec::new(), buffering: false }));
+        let snapshot = Arc::new(Mutex::new(Snapshot { phase: Phase::Opening, time: 0, length: 0, audio: Vec::new(), subtitles: Vec::new(), buffering: false, too_slow: false }));
         let shown = snapshot.clone();
         // The thread ends, and with it the player, when this handle is dropped.
         std::thread::spawn(move || run(&player, &receiver, &shown));
@@ -650,6 +679,7 @@ fn run(player: &VlcPlayer, commands: &Receiver<Command>, shown: &Mutex<Snapshot>
         let mut shown = shown.lock().unwrap();
         (shown.phase, shown.time, shown.length) = (phase, time, length);
         shown.buffering = player.shared.buffering.load(Ordering::Relaxed);
+        shown.too_slow = player.vlc.log.drops.lock().unwrap().too_many(Instant::now());
         if let Some((audio, subtitles)) = tracks {
             (shown.audio, shown.subtitles) = (audio, subtitles);
         }
@@ -671,6 +701,10 @@ impl Playback for VlcPlayback {
 
     fn buffering(&self) -> bool {
         self.snapshot.lock().unwrap().buffering
+    }
+
+    fn too_slow(&self) -> bool {
+        self.snapshot.lock().unwrap().too_slow
     }
 
     fn set_paused(&self, paused: bool) {
@@ -726,4 +760,25 @@ pub(super) fn error_chain(error: &dyn std::error::Error) -> String {
         source = inner.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hiccup_is_not_a_slow_computer() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut drops = Drops::default();
+        (0..12).for_each(|i| drops.add(at(i * 40)));
+        assert!(!drops.too_many(at(500)));
+        (0..12).for_each(|i| drops.add(at(60_000 + i * 40)));
+        assert!(!drops.too_many(at(60_500)));
+        (0..12).for_each(|i| drops.add(at(62_000 + i * 40)));
+        assert!(drops.too_many(at(62_500)));
+        assert!(!drops.too_many(at(70_000)));
+        (0..40).for_each(|i| drops.add(at(80_000 + i * 20)));
+        assert!(!drops.too_many(at(80_800)));
+    }
 }

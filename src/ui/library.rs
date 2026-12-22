@@ -222,12 +222,12 @@ impl Page for MyList {
             return 0.0;
         };
         if films.is_empty() && shows.is_empty() && episodes.is_empty() {
-            message(ui, icon::BOOKMARK_SIMPLE, "Your list is empty", "Press + on a film or show to keep it here for later.", None);
+            message(ui, icon::BOOKMARK_SIMPLE, "Your list is empty", "Press + on a movie or show to keep it here for later.", None);
             return 0.0;
         }
         let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             page_title(ui, "My List");
-            row(ui, cx, "Films", Some(films), CardShape::Poster, false);
+            row(ui, cx, "Movies", Some(films), CardShape::Poster, false);
             row(ui, cx, "Shows", Some(shows), CardShape::Poster, false);
             row(ui, cx, "Episodes", Some(episodes), CardShape::Wide, true);
             ui.add_space(30.0);
