@@ -48,7 +48,9 @@ fn fetch(uv: vec2<f32>) -> vec3<f32> {
         return textureSampleLevel(plane0, linear_sampler, limited * params.used, 0.0).rgb;
     }
     // Stay half a chroma pixel (one luma pixel) inside, or the padding bleeds in at the edges.
-    let chroma = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0) - params.pixel) * params.used;
+    // Its rows have padding of their own, so the part in use is worked out from the picture's size.
+    let chroma_used = 0.5 / (params.pixel * vec2<f32>(textureDimensions(plane1)));
+    let chroma = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0) - params.pixel) * chroma_used;
     let y = level(plane0, limited * params.used);
     let u = level(plane1, chroma);
     let v = level(plane2, chroma);

@@ -93,7 +93,7 @@ fn linux_advice(engine: EngineKind, os_release: &str) -> &'static str {
     match engine {
         EngineKind::Vlc if is("debian") || is("ubuntu") => "In a terminal, run: sudo apt install vlc",
         EngineKind::Vlc if is("arch") => "In a terminal, run: sudo pacman -S vlc vlc-plugins-all",
-        EngineKind::Vlc if is("fedora") => "In a terminal, run: sudo dnf install vlc",
+        EngineKind::Vlc if is("fedora") => "In a terminal, run: sudo dnf install vlc vlc-plugins-extra vlc-plugin-ffmpeg",
         EngineKind::Vlc => "Install VLC with your system's software manager.",
         EngineKind::Mpv if is("debian") || is("ubuntu") => "In a terminal, run: sudo apt install libmpv2",
         EngineKind::Mpv if is("arch") => "In a terminal, run: sudo pacman -S mpv",

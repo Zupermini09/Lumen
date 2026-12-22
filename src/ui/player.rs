@@ -348,10 +348,12 @@ impl PlayerPage {
         // Bottom, from the edge up: buttons, the time line, the title.
         let y = area.bottom() - 26.0 - 48.0;
         let buttons = Rect::from_min_max(pos2(area.left() + side - 10.0, y), pos2(area.right() - side + 10.0, y + 48.0));
+        let line = Rect::from_min_max(pos2(area.left() + side, y - 40.0), pos2(area.right() - side, y - 10.0));
+        // A click that just misses a button should not pause.
+        ui.interact(Rect::from_min_max(pos2(area.left(), line.top()), area.max), ui.scope_id().with("strip"), Sense::click());
         if let Some(e) = self.buttons(ui, cx, buttons) {
             exit = Some(e);
         }
-        let line = Rect::from_min_max(pos2(area.left() + side, y - 40.0), pos2(area.right() - side, y - 10.0));
         self.time_line(ui, cx, line);
 
         let item = self.session.item.clone();

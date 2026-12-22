@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CLIP: tests/media/smoke-6s.mp4
+  CLIP: tests/media/smoke-6s.mkv
 
 jobs:
   linux:

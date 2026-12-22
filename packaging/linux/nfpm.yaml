@@ -25,8 +25,8 @@ overrides:
     depends: [libc6, libvlc5, vlc-plugin-base, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libwayland-egl1, libegl1]
     recommends: [libmpv2 | libmpv1, vlc-plugin-video-output, mesa-vulkan-drivers, xdg-utils]
   rpm:
-    depends: [vlc-libs, vlc-plugins-base, vlc-plugin-ffmpeg, libxkbcommon, libxkbcommon-x11, libX11, libX11-xcb, libXcursor, libXi, libwayland-client, libwayland-egl, mesa-libEGL]
+    depends: [vlc-libs, vlc-plugins-base, vlc-plugins-extra, vlc-plugin-ffmpeg, libxkbcommon, libxkbcommon-x11, libX11, libX11-xcb, libXcursor, libXi, libwayland-client, libwayland-egl, mesa-libEGL]
     recommends: [mpv-libs, mesa-vulkan-drivers, xdg-utils]
   archlinux:
-    depends: [vlc, vlc-plugins-base, vlc-plugin-ffmpeg, libxkbcommon, libxkbcommon-x11, libx11, libxcursor, libxi, wayland, libglvnd]
+    depends: [vlc, vlc-plugins-all, libxkbcommon, libxkbcommon-x11, libx11, libxcursor, libxi, wayland, libglvnd]
     recommends: ['mpv: plays videos when VLC does not work', 'vulkan-driver: faster drawing']

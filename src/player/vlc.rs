@@ -289,7 +289,15 @@ impl VlcEngine {
             .map(|a| CString::new(*a).unwrap())
             .collect();
         let pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        let instance = unsafe { (api.new)(pointers.len() as c_int, pointers.as_ptr()) };
+        let start = |pointers: &[*const c_char]| unsafe { (api.new)(pointers.len() as c_int, pointers.as_ptr()) };
+        let mut instance = start(&pointers);
+        if instance.is_null() {
+            // Some systems package the plugin that draws subtitles separately, and VLC refuses options of missing plugins.
+            instance = start(&pointers[..pointers.len() - 1]);
+            if !instance.is_null() {
+                log::warn!("VLC has no freetype plugin: it cannot show text subtitles");
+            }
+        }
         if instance.is_null() {
             let reason = unsafe { text((api.errmsg)()) };
             return Err(EngineProblem::WouldNotStart {
