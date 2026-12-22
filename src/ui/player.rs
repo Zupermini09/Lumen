@@ -22,6 +22,7 @@ use crate::session::{Failure, Session};
 const HIDE_AFTER: Duration = Duration::from_millis(2600);
 const COUNTDOWN: f32 = 10.0;
 
+#[allow(clippy::large_enum_variant)]
 pub enum Exit {
     Close,
     Play(Item),
@@ -158,10 +159,8 @@ impl PlayerPage {
         }
 
         let screen = ui.interact(area, ui.scope_id().with("screen"), Sense::click());
-        if screen.clicked() {
-            if self.panel.take().is_none() {
-                self.pause();
-            }
+        if screen.clicked() && self.panel.take().is_none() {
+            self.pause();
         }
         if screen.double_clicked() {
             self.set_fullscreen(ui, !self.fullscreen);
@@ -266,7 +265,7 @@ impl PlayerPage {
             self.next_subtitle();
         }
         for (key, by) in [(Key::G, -100), (Key::H, 100)] {
-            if pressed(key) {
+            if pressed(key) && self.session.can_shift_subtitles() {
                 let delay = self.session.subtitle_delay_ms + by;
                 self.session.set_subtitle_delay(delay);
                 self.session.say(format!("Subtitles {:+.1} s", delay as f32 / 1000.0));
@@ -585,7 +584,7 @@ impl PlayerPage {
                             page.session.pick_subtitle(Some(*index));
                         }
                     }
-                    if page.session.subtitle().is_some()
+                    if page.session.can_shift_subtitles()
                         && let Some(delay) = delay_line(ui, page.session.subtitle_delay_ms)
                     {
                         page.session.set_subtitle_delay(delay);

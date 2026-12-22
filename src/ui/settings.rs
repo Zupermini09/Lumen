@@ -36,11 +36,11 @@ const LANGUAGES: &[(&str, &str)] = &[
 
 pub const QUALITIES: &[(Option<i64>, &str)] = &[
     (None, "Original"),
-    (Some(40_000_000), "4K, 40 Mbit/s"),
-    (Some(20_000_000), "1080p, 20 Mbit/s"),
-    (Some(10_000_000), "1080p, 10 Mbit/s"),
-    (Some(5_000_000), "720p, 5 Mbit/s"),
-    (Some(2_000_000), "480p, 2 Mbit/s"),
+    (Some(40_000_000), "Very high, 40 Mbit/s"),
+    (Some(20_000_000), "High, 20 Mbit/s"),
+    (Some(10_000_000), "Good, 10 Mbit/s"),
+    (Some(5_000_000), "Medium, 5 Mbit/s"),
+    (Some(2_000_000), "Low, 2 Mbit/s"),
 ];
 
 pub const SUBTITLE_SIZES: &[(f32, &str)] = &[(0.75, "Small"), (1.0, "Normal"), (1.3, "Large"), (1.6, "Very large")];

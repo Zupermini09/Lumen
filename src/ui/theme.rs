@@ -72,8 +72,10 @@ pub fn install(ctx: &Context) {
     add("inter-bold", include_bytes!("../../assets/fonts/Inter-Bold.otf"));
     fonts.font_data.insert("phosphor-fill".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Fill.font_bytes())));
 
+    fonts.font_data.insert("phosphor-line".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Regular.font_bytes())));
+
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    for (family, name) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("bold", "inter-bold"), ("line", "phosphor"), ("icon", "phosphor-fill")] {
+    for (family, name) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("bold", "inter-bold"), ("line", "phosphor-line"), ("icon", "phosphor-fill")] {
         let mut list = vec![name.to_owned()];
         list.extend(fallback.iter().cloned());
         fonts.families.insert(FontFamily::Name(family.into()), list);

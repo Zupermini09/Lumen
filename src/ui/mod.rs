@@ -499,7 +499,7 @@ impl Main {
                 if !rest.is_empty() {
                     let more = icon_button(ui, icon::DOTS_THREE, 34.0, "More", false, false);
                     egui::Popup::menu(&more).show(|ui| {
-                        ui.set_min_width(180.0);
+                        ui.set_width(210.0);
                         for (tab, name) in rest {
                             if choice(ui, &name, self.tab == tab) {
                                 select = Some(tab);
@@ -520,7 +520,7 @@ impl Main {
                 avatar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Account"));
                 let avatar = avatar.on_hover_cursor(CursorIcon::PointingHand);
                 egui::Popup::menu(&avatar).align(egui::RectAlign::BOTTOM_END).gap(8.0).show(|ui| {
-                    ui.set_min_width(220.0);
+                    ui.set_width(240.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         label(ui, &server.user_name, Weight::Semibold, 15.0, TEXT, 1);

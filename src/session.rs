@@ -140,6 +140,8 @@ struct Running {
     added: Vec<i32>,
 }
 
+// There is only ever one of these.
+#[allow(clippy::large_enum_variant)]
 enum Stage {
     Working(Receiver<Work>),
     Running(Running),
@@ -326,10 +328,10 @@ impl Session {
             self.length_ms = length;
         }
         if !matches!(phase, Phase::Ended | Phase::Failed(_)) {
-            if let Some((target, at)) = self.seek_target {
-                if (time - target).abs() < 1500 || at.elapsed() > Duration::from_secs(4) {
-                    self.seek_target = None;
-                }
+            if let Some((target, at)) = self.seek_target
+                && ((time - target).abs() < 1500 || at.elapsed() > Duration::from_secs(4))
+            {
+                self.seek_target = None;
             }
             if self.seek_target.is_none() && time > 0 {
                 self.position_ms = time;
@@ -432,6 +434,9 @@ impl Session {
         if let (Some(audio), false) = (audio, converted) {
             self.apply_audio(audio);
         }
+        if converted {
+            return;
+        }
         self.apply_subtitle(subtitle);
         if self.subtitle_delay_ms != 0 {
             self.set_subtitle_delay(self.subtitle_delay_ms);
@@ -455,9 +460,9 @@ impl Session {
             player.set_track(TrackKind::Subtitle, None);
             return;
         };
-        // Files next to the video, and all text subtitles of a conversion, are loaded separately.
-        if stream.is_external || plan.converted {
-            let embedded = if plan.converted { 0 } else { plan.source.streams("Subtitle").filter(|s| !s.is_external).count() };
+        if stream.is_external {
+            // A file next to the video.
+            let embedded = plan.source.streams("Subtitle").filter(|s| !s.is_external).count();
             if let Some(at) = run.added.iter().position(|i| *i == stream.index) {
                 if let Some(track) = player.tracks(TrackKind::Subtitle).get(embedded + at) {
                     player.set_track(TrackKind::Subtitle, Some(track.id));
@@ -490,11 +495,9 @@ impl Session {
     pub fn pick_subtitle(&mut self, index: Option<i32>) {
         self.picks.subtitle = Some(index);
         let Stage::Running(run) = &mut self.stage else { return };
-        let picture = |i: Option<i32>| i.and_then(|i| run.opened.plan.source.media_streams.iter().find(|s| s.index == i)).is_some_and(|s| !is_text(s));
-        // Picture subtitles are drawn into a conversion, so changing them means converting again.
-        let redo = run.opened.plan.converted && (picture(index) || picture(run.opened.subtitle));
         run.opened.subtitle = index;
-        if redo {
+        // Subtitles are drawn into a conversion, so changing them means converting again.
+        if run.opened.plan.converted {
             self.reopen();
         } else {
             self.apply_subtitle(index);
@@ -506,6 +509,11 @@ impl Session {
             self.max_bitrate = max_bitrate;
             self.reopen();
         }
+    }
+
+    /// Not when they are part of the picture.
+    pub fn can_shift_subtitles(&self) -> bool {
+        matches!(&self.stage, Stage::Running(run) if !run.opened.plan.converted && run.opened.subtitle.is_some())
     }
 
     pub fn quality(&self) -> Option<i64> {
@@ -742,9 +750,9 @@ fn work(
         audio = picks.audio.or(audio);
         subtitle = picks.subtitle.unwrap_or(subtitle);
         if plan.converted {
-            let picture = subtitle.filter(|i| plan.source.media_streams.iter().any(|s| s.index == *i && !is_text(s)));
-            if picture.is_some() || (audio.is_some() && audio != plan.source.default_audio_stream_index) {
-                request = PlanRequest { audio, burn_subtitle: picture, source_id: Some(plan.source_id.clone()), convert: true, ..request };
+            // The server draws subtitles into the picture: players lose track of the time when they load them next to a conversion.
+            if subtitle.is_some() || (audio.is_some() && audio != plan.source.default_audio_stream_index) {
+                request = PlanRequest { audio, burn_subtitle: subtitle, source_id: Some(plan.source_id.clone()), convert: true, ..request };
                 plan = match client.plan(&request) {
                     Ok(plan) => plan,
                     Err(error) => return Outcome::Server(error),

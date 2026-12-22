@@ -82,7 +82,7 @@ impl Client {
             "EnableDirectPlay": !request.convert,
             "EnableDirectStream": !request.convert,
             "EnableTranscoding": true,
-            "DeviceProfile": device_profile(bitrate),
+            "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some()),
         });
         // The server ignores the stream numbers unless it is told which version of the film they belong to.
         body["MediaSourceId"] = json!(request.source_id.as_ref().unwrap_or(&request.item_id));
@@ -166,10 +166,14 @@ pub fn video_hint(stream: &Stream, converted: bool) -> VideoHint {
 
 /// VLC and mpv play practically every file, so there are no limits on that side. When the server has to convert, it
 /// makes H.264, which every machine can decode.
-fn device_profile(bitrate: i64) -> Value {
+fn device_profile(bitrate: i64, burn: bool) -> Value {
     let subtitle = |format: &str, method: &str| json!({ "Format": format, "Method": method });
+    // A player that knows no subtitles at all gets them drawn into the picture.
     let mut subtitles: Vec<Value> = ["srt", "subrip", "ass", "ssa", "vtt", "pgssub", "dvdsub", "dvbsub", "mov_text"].iter().map(|f| subtitle(f, "Embed")).collect();
     subtitles.extend(["srt", "ass", "ssa", "vtt"].iter().map(|f| subtitle(f, "External")));
+    if burn {
+        subtitles.clear();
+    }
     json!({
         "Name": "Lumen",
         "MaxStreamingBitrate": bitrate,

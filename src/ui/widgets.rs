@@ -246,7 +246,7 @@ pub fn dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
     ui.painter().text(rect.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, icon::CARET_DOWN, Weight::Line.font(13.0), DIM);
     focus_ring(ui, &response, rect, 9.0);
     egui::Popup::menu(&response).gap(6.0).show(|ui| {
-        ui.set_min_width(rect.width().max(190.0));
+        ui.set_width(rect.width().max(230.0));
         ui.spacing_mut().item_spacing.y = 2.0;
         egui::ScrollArea::vertical().max_height(380.0).show(ui, contents);
     });
@@ -404,7 +404,7 @@ fn badge(ui: &Ui, card: Rect, text: &str) {
 
 pub fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    ui.set_min_width(210.0);
+    ui.set_width(210.0);
     if item.playable() || item.is("Series") || item.is("Season") {
         if menu_line(ui, icon::PLAY, if item.progress().is_some() { "Resume" } else { "Play" }) {
             cx.actions.push(Action::Play(item.clone(), None));

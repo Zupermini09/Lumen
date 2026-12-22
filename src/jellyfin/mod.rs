@@ -334,7 +334,7 @@ impl Client {
     pub fn episode_after(&self, episode: &Item) -> Result<Option<Item>> {
         let Some(series) = &episode.series_id else { return Ok(None) };
         let list = self.list(&format!("Shows/{series}/Episodes?userId={}&startItemId={}&limit=2&{LIST_FIELDS}", self.user_id, episode.id))?;
-        Ok(list.into_iter().skip_while(|i| i.id == episode.id).next())
+        Ok(list.into_iter().find(|i| i.id != episode.id))
     }
 
     pub fn set_played(&self, id: &str, played: bool) -> Result<()> {
