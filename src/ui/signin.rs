@@ -121,6 +121,11 @@ impl SignIn {
         self.signing = Loader::start(ui.ctx(), move || client.sign_in(&name, &password));
     }
 
+    /// Whether to put the cursor in the first field. Not in the frame of the click or key that led here, which would take it away again.
+    fn take_focus(&mut self) -> bool {
+        self.height.is_some() && std::mem::take(&mut self.focus)
+    }
+
     fn go(&mut self, step: Step) {
         self.step = step;
         self.since = Instant::now();
@@ -290,7 +295,7 @@ impl SignIn {
         Self::title(ui, "Welcome to Lumen", "Your movies and shows, straight from your own Jellyfin server. Where can Lumen find it?");
         let width = COLUMN.min(ui.available_width());
         let edit = entry(ui, &mut self.address, "Server address, like jellyfin.example.com", None, width);
-        if std::mem::take(&mut self.focus) {
+        if self.take_focus() {
             edit.request_focus();
         }
         ui.add_space(12.0);
@@ -417,7 +422,7 @@ impl SignIn {
             name
         });
         let password = entry(ui, &mut self.password, "Password", Some(&mut self.reveal), width);
-        if std::mem::take(&mut self.focus) {
+        if self.take_focus() {
             name.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&password).request_focus();
         }
         ui.add_space(12.0);
