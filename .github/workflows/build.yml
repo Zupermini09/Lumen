@@ -92,7 +92,8 @@ jobs:
           app=dist/Lumen.app/Contents/MacOS/lumen
           mkdir -p shots
           "$app" --screenshot shots/window.png
-          "$app" --probe "$CLIP" --engine vlc --screenshot shots/vlc.png
+          "$app" --probe "$CLIP" --engine vlc --size 320x180 --screenshot shots/vlc.png
+          "$app" --probe "$CLIP" --engine vlc --size 320x180 --software --screenshot shots/vlc-software.png
           "$app" --probe "$CLIP" --engine mpv --screenshot shots/mpv.png
       - uses: actions/upload-artifact@v6
         if: always()

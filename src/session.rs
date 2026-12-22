@@ -119,6 +119,11 @@ fn pixels(source: &MediaSource) -> Option<u64> {
     Some(u64::from(video.width?) * u64::from(video.height?))
 }
 
+/// On a Mac, VLC cannot draw subtitles on pictures that the graphics chip decoded.
+fn loses_subtitles(step: Step) -> bool {
+    cfg!(target_os = "macos") && step.engine == EngineKind::Vlc && step.hardware && !step.convert
+}
+
 /// What the background worker found.
 enum Outcome {
     Opened(Box<Opened>),
@@ -549,7 +554,7 @@ impl Session {
         let Stage::Running(run) = &mut self.stage else { return };
         run.opened.subtitle = index;
         // Subtitles are drawn into a conversion, so changing them means converting again.
-        if run.opened.plan.converted {
+        if run.opened.plan.converted || (index.is_some() && loses_subtitles(run.opened.step)) {
             self.reopen();
         } else {
             self.apply_subtitle(index);
@@ -826,6 +831,7 @@ fn work(
                 };
             }
         }
+        let step = Step { hardware: step.hardware && !(subtitle.is_some() && loses_subtitles(step)), ..step };
         let wake = wake.clone();
         let sink = Arc::new(FrameSink::new(move || wake()));
         let open = OpenRequest {

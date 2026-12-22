@@ -36,11 +36,14 @@ pub fn run() -> Option<i32> {
     };
     println!("{} {}", engine.kind().name(), engine.version());
     let sink = Arc::new(FrameSink::new(|| {}));
+    // The real size, as the server would tell it: decoders round up to whole blocks.
+    let size = value("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+    let (width, height) = size.unwrap_or_default();
     let transfer = if has("--hdr") { Transfer::Pq } else { Transfer::Sdr };
     let request = OpenRequest {
         url,
         start_ms: value("--start").and_then(|s| s.parse().ok()).unwrap_or(0),
-        video: Some(VideoHint { ten_bit: has("--hdr"), transfer, ..Default::default() }),
+        video: Some(VideoHint { width, height, ten_bit: has("--hdr"), transfer, ..Default::default() }),
         hardware_decoding: !has("--software"),
         volume: 50,
         muted: false,
