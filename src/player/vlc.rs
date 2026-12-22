@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use libloading::Library;
 
@@ -355,7 +357,7 @@ impl Engine for VlcEngine {
                 (api.video_set_format_callbacks)(player, on_setup, on_cleanup);
             }
             (api.event_attach)((api.media_player_event_manager)(player), EVENT_BUFFERING, on_event, data);
-            let playback = VlcPlayback { vlc: self.vlc.clone(), player, shared: Some(shared) };
+            let playback = VlcPlayer { vlc: self.vlc.clone(), player, shared };
             playback.set_volume(request.volume, request.muted);
             if (request.rate - 1.0).abs() > 0.01 {
                 playback.set_rate(request.rate);
@@ -363,7 +365,7 @@ impl Engine for VlcEngine {
             if (api.media_player_play)(player) != 0 {
                 return Err(format!("VLC did not start playing: {}", text((api.errmsg)())));
             }
-            Ok(Box::new(playback))
+            Ok(Box::new(VlcPlayback::new(playback)))
         }
     }
 }
@@ -449,36 +451,29 @@ unsafe extern "C" fn on_event(event: *const VlcEvent, data: Ptr) {
     }
 }
 
-struct VlcPlayback {
+/// The player itself. Any call can wait for as long as VLC is busy, so only its own thread touches it.
+struct VlcPlayer {
     vlc: Arc<Vlc>,
     player: Ptr,
-    shared: Option<Box<Shared>>,
+    shared: Box<Shared>,
 }
 
-unsafe impl Send for VlcPlayback {}
+unsafe impl Send for VlcPlayer {}
 
-impl Drop for VlcPlayback {
+impl Drop for VlcPlayer {
+    /// Stopping waits for VLC's threads, which can take as long as a network timeout.
     fn drop(&mut self) {
-        struct Closing(Arc<Vlc>, Ptr, Option<Box<Shared>>);
-        unsafe impl Send for Closing {}
-        let closing = Closing(self.vlc.clone(), self.player, self.shared.take());
-        // Stopping waits for VLC's threads, which can take as long as a network timeout.
-        std::thread::spawn(move || {
-            let closing = closing;
-            let Closing(vlc, player, shared) = &closing;
-            unsafe {
-                (vlc.api.media_player_stop)(*player);
-                if let Some(shared) = shared {
-                    let manager = (vlc.api.media_player_event_manager)(*player);
-                    (vlc.api.event_detach)(manager, EVENT_BUFFERING, on_event, &**shared as *const Shared as Ptr);
-                }
-                (vlc.api.media_player_release)(*player);
-            }
-        });
+        let api = &self.vlc.api;
+        unsafe {
+            (api.media_player_stop)(self.player);
+            let manager = (api.media_player_event_manager)(self.player);
+            (api.event_detach)(manager, EVENT_BUFFERING, on_event, &*self.shared as *const Shared as Ptr);
+            (api.media_player_release)(self.player);
+        }
     }
 }
 
-impl VlcPlayback {
+impl VlcPlayer {
     fn descriptions(&self, kind: TrackKind) -> Vec<Track> {
         let api = &self.vlc.api;
         let mut tracks = Vec::new();
@@ -503,7 +498,7 @@ impl VlcPlayback {
     }
 }
 
-impl Playback for VlcPlayback {
+impl VlcPlayer {
     fn phase(&self) -> Phase {
         match unsafe { (self.vlc.api.media_player_get_state)(self.player) } {
             3 => Phase::Playing,
@@ -525,10 +520,6 @@ impl Playback for VlcPlayback {
         unsafe { (self.vlc.api.media_player_get_length)(self.player) }.max(0)
     }
 
-    fn buffering(&self) -> bool {
-        self.shared.as_ref().is_some_and(|s| s.buffering.load(Ordering::Relaxed))
-    }
-
     fn set_paused(&self, paused: bool) {
         unsafe { (self.vlc.api.media_player_set_pause)(self.player, paused as c_int) }
     }
@@ -546,10 +537,6 @@ impl Playback for VlcPlayback {
 
     fn set_rate(&self, rate: f32) {
         unsafe { (self.vlc.api.media_player_set_rate)(self.player, rate) };
-    }
-
-    fn tracks(&self, kind: TrackKind) -> Vec<Track> {
-        self.descriptions(kind)
     }
 
     fn set_track(&self, kind: TrackKind, id: Option<i64>) {
@@ -574,6 +561,148 @@ impl Playback for VlcPlayback {
 
     fn set_audio_delay(&self, ms: i64) {
         unsafe { (self.vlc.api.audio_set_delay)(self.player, ms * 1000) };
+    }
+}
+
+enum Command {
+    Pause(bool),
+    Seek(i64),
+    Volume(u32, bool),
+    Rate(f32),
+    Track(TrackKind, Option<i64>),
+    AddSubtitle(String),
+    SubtitleDelay(i64),
+    AudioDelay(i64),
+}
+
+/// What the player was doing when its thread last looked.
+struct Snapshot {
+    phase: Phase,
+    time: i64,
+    length: i64,
+    audio: Vec<Track>,
+    subtitles: Vec<Track>,
+    buffering: bool,
+}
+
+/// The side the interface talks to: everything here returns at once, whatever VLC is doing.
+struct VlcPlayback {
+    commands: Sender<Command>,
+    snapshot: Arc<Mutex<Snapshot>>,
+}
+
+impl VlcPlayback {
+    fn new(player: VlcPlayer) -> Self {
+        let (commands, receiver) = channel();
+        let snapshot = Arc::new(Mutex::new(Snapshot { phase: Phase::Opening, time: 0, length: 0, audio: Vec::new(), subtitles: Vec::new(), buffering: false }));
+        let shown = snapshot.clone();
+        // The thread ends, and with it the player, when this handle is dropped.
+        std::thread::spawn(move || run(&player, &receiver, &shown));
+        Self { commands, snapshot }
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+}
+
+fn run(player: &VlcPlayer, commands: &Receiver<Command>, shown: &Mutex<Snapshot>) {
+    let mut looked: Option<Instant> = None;
+    loop {
+        let mut waiting = match commands.recv_timeout(Duration::from_millis(40)) {
+            Ok(first) => vec![first],
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        waiting.extend(commands.try_iter());
+        if !waiting.is_empty() {
+            looked = None;
+        }
+        // Of several jumps in a row only the last matters.
+        let last_seek = waiting.iter().rposition(|c| matches!(c, Command::Seek(_)));
+        for (i, command) in waiting.into_iter().enumerate() {
+            match command {
+                Command::Pause(paused) => player.set_paused(paused),
+                Command::Seek(ms) if Some(i) == last_seek => player.seek(ms),
+                Command::Seek(_) => {}
+                Command::Volume(percent, muted) => player.set_volume(percent, muted),
+                Command::Rate(rate) => player.set_rate(rate),
+                Command::Track(kind, id) => player.set_track(kind, id),
+                Command::AddSubtitle(url) => player.add_subtitle(&url),
+                Command::SubtitleDelay(ms) => player.set_subtitle_delay(ms),
+                Command::AudioDelay(ms) => player.set_audio_delay(ms),
+            }
+        }
+        // Listing tracks is more work and they rarely change.
+        let tracks = looked.is_none_or(|at| at.elapsed() > Duration::from_millis(400)).then(|| {
+            looked = Some(Instant::now());
+            (player.descriptions(TrackKind::Audio), player.descriptions(TrackKind::Subtitle))
+        });
+        let (phase, time, length) = (player.phase(), player.time_ms(), player.length_ms());
+        let mut shown = shown.lock().unwrap();
+        (shown.phase, shown.time, shown.length) = (phase, time, length);
+        shown.buffering = player.shared.buffering.load(Ordering::Relaxed);
+        if let Some((audio, subtitles)) = tracks {
+            (shown.audio, shown.subtitles) = (audio, subtitles);
+        }
+    }
+}
+
+impl Playback for VlcPlayback {
+    fn phase(&self) -> Phase {
+        self.snapshot.lock().unwrap().phase.clone()
+    }
+
+    fn time_ms(&self) -> i64 {
+        self.snapshot.lock().unwrap().time
+    }
+
+    fn length_ms(&self) -> i64 {
+        self.snapshot.lock().unwrap().length
+    }
+
+    fn buffering(&self) -> bool {
+        self.snapshot.lock().unwrap().buffering
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.send(Command::Pause(paused));
+    }
+
+    fn seek(&self, ms: i64) {
+        self.send(Command::Seek(ms));
+    }
+
+    fn set_volume(&self, percent: u32, muted: bool) {
+        self.send(Command::Volume(percent, muted));
+    }
+
+    fn set_rate(&self, rate: f32) {
+        self.send(Command::Rate(rate));
+    }
+
+    fn tracks(&self, kind: TrackKind) -> Vec<Track> {
+        let snapshot = self.snapshot.lock().unwrap();
+        match kind {
+            TrackKind::Audio => snapshot.audio.clone(),
+            TrackKind::Subtitle => snapshot.subtitles.clone(),
+        }
+    }
+
+    fn set_track(&self, kind: TrackKind, id: Option<i64>) {
+        self.send(Command::Track(kind, id));
+    }
+
+    fn add_subtitle(&self, url: &str) {
+        self.send(Command::AddSubtitle(url.to_owned()));
+    }
+
+    fn set_subtitle_delay(&self, ms: i64) {
+        self.send(Command::SubtitleDelay(ms));
+    }
+
+    fn set_audio_delay(&self, ms: i64) {
+        self.send(Command::AudioDelay(ms));
     }
 }
 

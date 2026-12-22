@@ -110,6 +110,8 @@ pub fn redact(message: &str) -> String {
         out.push_str(&rest[..at + len]);
         out.push_str("***");
         rest = &rest[at + len..];
+        // Token="abc", as in our sign-in header.
+        rest = rest.strip_prefix('"').unwrap_or(rest);
         let end = rest
             .find(|c: char| c == '&' || c == '"' || c == '\'' || c == ')' || c == '`' || c.is_whitespace())
             .unwrap_or(rest.len());
@@ -128,6 +130,6 @@ mod tests {
             "open 'https://a/b?ApiKey=***&x=1' and api_key=*** end"
         );
         assert_eq!(redact("nothing here"), "nothing here");
-        assert_eq!(redact("Token=\"abc\""), "Token=***\"abc\"");
+        assert_eq!(redact("Token=\"abc\""), "Token=***\"");
     }
 }

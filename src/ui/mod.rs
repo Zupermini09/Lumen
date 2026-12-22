@@ -14,7 +14,7 @@ mod widgets;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Rect, Sense, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -160,8 +160,21 @@ impl App {
     }
 }
 
+/// Notes when something held up the interface; nothing is allowed to.
+struct SlowFrame(Instant);
+
+impl Drop for SlowFrame {
+    fn drop(&mut self) {
+        let took = self.0.elapsed();
+        if took > Duration::from_millis(50) {
+            log::debug!("slow interface: {} ms", took.as_millis());
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let _watch = SlowFrame(Instant::now());
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, BACKGROUND);
         if let Some(screenshot) = &mut self.screenshot {

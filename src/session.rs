@@ -14,6 +14,8 @@ use crate::player::{EngineKind, EngineProblem, Engines, FrameSink, OpenRequest, 
 const START_LIMIT: Duration = Duration::from_secs(40);
 /// Sound but no picture for this long means the picture is not coming.
 const PICTURE_LIMIT: Duration = Duration::from_secs(8);
+/// The same while the server converts, which takes it a while to begin.
+const CONVERTED_PICTURE_LIMIT: Duration = Duration::from_secs(25);
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,10 +308,11 @@ impl Session {
                 self.on_started();
                 return;
             }
+            let limit = if run.opened.plan.converted { CONVERTED_PICTURE_LIMIT } else { PICTURE_LIMIT };
             let trouble = match phase {
                 Phase::Failed(reason) => Some(reason),
                 Phase::Ended => Some("playback ended before it began".into()),
-                _ if run.playing_since.is_some_and(|t| t.elapsed() > PICTURE_LIMIT) => Some("sound but no picture".into()),
+                _ if run.playing_since.is_some_and(|t| t.elapsed() > limit) => Some("sound but no picture".into()),
                 _ if run.since.elapsed() > START_LIMIT => Some(format!("nothing happened for {} seconds", START_LIMIT.as_secs())),
                 _ => None,
             };
@@ -329,7 +332,7 @@ impl Session {
         }
         if !matches!(phase, Phase::Ended | Phase::Failed(_)) {
             if let Some((target, at)) = self.seek_target
-                && ((time - target).abs() < 1500 || at.elapsed() > Duration::from_secs(4))
+                && ((time - target).abs() < 1500 || at.elapsed() > Duration::from_secs(if run.opened.plan.converted { 20 } else { 5 }))
             {
                 self.seek_target = None;
             }
@@ -541,8 +544,13 @@ impl Session {
         let end = if self.length_ms > 0 { self.length_ms - 1000 } else { i64::MAX };
         let target = ms.clamp(0, end.max(0));
         self.position_ms = target;
-        if let Stage::Running(run) = &self.stage {
+        if let Stage::Running(run) = &mut self.stage {
             run.opened.playback.seek(target);
+            if run.started.is_none() {
+                // The wait for the first picture begins anew.
+                run.since = Instant::now();
+                run.playing_since = None;
+            }
             self.seek_target = Some((target, Instant::now()));
             self.reported = None;
         }
@@ -618,7 +626,7 @@ impl Session {
     pub fn waiting(&self) -> bool {
         match &self.stage {
             Stage::Working(_) => true,
-            Stage::Running(run) => run.started.is_none() || (!self.paused && run.opened.playback.buffering()),
+            Stage::Running(run) => run.started.is_none() || (!self.paused && (run.opened.playback.buffering() || self.seek_target.is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(500)))),
             _ => false,
         }
     }
