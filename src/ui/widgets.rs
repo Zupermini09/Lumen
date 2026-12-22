@@ -290,21 +290,6 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> bool {
     changed
 }
 
-/// A text field in the look of the app.
-pub fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool, width: f32) -> Response {
-    let edit = egui::TextEdit::singleline(text)
-        .hint_text(egui::RichText::new(hint.to_owned()).color(FAINT))
-        .password(password)
-        .font(Weight::Regular.font(15.0))
-        .desired_width(width)
-        .frame(egui::Frame::new().fill(SURFACE).corner_radius(10.0).inner_margin(egui::Margin::symmetric(16, 13)));
-    let response = ui.add(edit);
-    if response.has_focus() {
-        ui.painter().rect_stroke(response.rect, 10.0, Stroke::new(1.5, white(0.5)), StrokeKind::Inside);
-    }
-    response
-}
-
 // ---- Cards ----
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

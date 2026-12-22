@@ -3,6 +3,7 @@
 mod details;
 mod home;
 mod images;
+mod lamp;
 mod library;
 mod loader;
 mod player;
@@ -144,7 +145,9 @@ impl App {
         theme::install(&cc.egui_ctx);
         if let Some(state) = &cc.wgpu_render_state {
             log::info!("graphics: {} ({:?})", state.adapter.get_info().name, state.adapter.get_info().backend);
-            state.renderer.write().callback_resources.insert(VideoRenderer::new(&state.device, state.target_format));
+            let mut renderer = state.renderer.write();
+            renderer.callback_resources.insert(VideoRenderer::new(&state.device, state.target_format));
+            renderer.callback_resources.insert(lamp::LampRenderer::new(&state.device, state.target_format));
         }
         let settings = Settings::load();
         let ctx = &cc.egui_ctx;

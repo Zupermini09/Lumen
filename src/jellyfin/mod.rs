@@ -1,6 +1,7 @@
 //! Talks to a Jellyfin server.
 
 pub mod models;
+pub mod nearby;
 pub mod playback;
 
 use std::fmt;
@@ -208,6 +209,19 @@ impl Client {
             ApiError::SignedOut | ApiError::Forbidden => ApiError::WrongPassword,
             other => other,
         })
+    }
+
+    /// Whether signing in with a code from another device is switched on. Servers that do not say get the benefit of the doubt.
+    pub fn quick_connect_enabled(&self) -> bool {
+        self.get("QuickConnect/Enabled").unwrap_or(true)
+    }
+
+    /// The picture a server shows to everyone, made of its own posters.
+    pub fn splash_url(&self) -> Option<String> {
+        let branding: Value = self.get("Branding/Configuration").ok()?;
+        // It changes as films are added, so ask for a new one each day.
+        let day = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() / 86_400);
+        branding["SplashscreenEnabled"].as_bool()?.then(|| format!("{}/Branding/Splashscreen?format=Jpg&quality=90&day={day}", self.address))
     }
 
     pub fn quick_connect_start(&self) -> Result<QuickConnect> {

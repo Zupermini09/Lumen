@@ -114,6 +114,11 @@ fn explain(history: &History, item: &str) -> Failure {
     Failure { title: format!("\"{item}\" would not play"), message, engines, details }
 }
 
+fn pixels(source: &MediaSource) -> Option<u64> {
+    let video = source.video()?;
+    Some(u64::from(video.width?) * u64::from(video.height?))
+}
+
 /// What the background worker found.
 enum Outcome {
     Opened(Box<Opened>),
@@ -344,6 +349,12 @@ impl Session {
         }
         let Stage::Running(run) = &mut self.stage else { return };
         if run.opened.playback.too_slow() && !run.opened.plan.converted && !self.remaining.is_empty() {
+            // Faster than normal is no fair measure.
+            if self.rate <= 1.0
+                && let Some(pixels) = pixels(&run.opened.plan.source)
+            {
+                self.engines.too_heavy(pixels);
+            }
             self.move_on(TOO_SLOW.into());
             return;
         }
@@ -797,6 +808,11 @@ fn work(
             }
             Err(error) => return Outcome::Server(error),
         };
+        // VLC showed before that it is too slow for this, so spare the viewer from seeing it again.
+        if step.engine == EngineKind::Vlc && !plan.converted && !remaining.is_empty() && pixels(&plan.source).is_some_and(|p| engines.is_too_heavy(p)) {
+            log::info!("skipping VLC: a video this large was too heavy for it");
+            continue;
+        }
         let (mut audio, mut subtitle) = choose_tracks(&plan.source, settings);
         audio = picks.audio.or(audio);
         subtitle = picks.subtitle.unwrap_or(subtitle);
@@ -937,6 +953,16 @@ mod tests {
         assert_eq!(choose_tracks(&film(), &settings), (Some(1), Some(3)));
         settings.subtitle_mode = SubtitleMode::Always;
         assert_eq!(choose_tracks(&film(), &settings), (Some(1), Some(4)));
+    }
+
+    #[test]
+    fn a_heavy_video_says_nothing_about_lighter_ones() {
+        let engines = Engines::default();
+        assert!(!engines.is_too_heavy(3840 * 2160));
+        engines.too_heavy(3840 * 2160);
+        engines.too_heavy(7680 * 4320);
+        assert!(engines.is_too_heavy(3840 * 2160));
+        assert!(!engines.is_too_heavy(1920 * 1080));
     }
 
     #[test]

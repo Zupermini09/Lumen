@@ -55,9 +55,21 @@ type Loaded = Result<Arc<dyn Engine>, EngineProblem>;
 pub struct Engines {
     vlc: Mutex<Option<Loaded>>,
     mpv: Mutex<Option<Loaded>>,
+    /// The smallest picture, in pixels, that VLC could not keep up with on this computer.
+    heavy: Mutex<Option<u64>>,
 }
 
 impl Engines {
+    /// VLC was too slow for a picture of this size.
+    pub fn too_heavy(&self, pixels: u64) {
+        let mut heavy = self.heavy.lock().unwrap();
+        *heavy = Some(heavy.map_or(pixels, |h| h.min(pixels)));
+    }
+
+    pub fn is_too_heavy(&self, pixels: u64) -> bool {
+        self.heavy.lock().unwrap().is_some_and(|h| pixels >= h)
+    }
+
     /// Loads the engine if needed. Can take a second (VLC scans its plugins), so call it off the UI thread.
     pub fn get(&self, kind: EngineKind, subtitle_scale: f32) -> Loaded {
         // For trying out the fallback and the error page: LUMEN_BREAK=vlc or LUMEN_BREAK=vlc,mpv
