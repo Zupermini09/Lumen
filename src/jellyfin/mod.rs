@@ -92,10 +92,11 @@ pub enum Sort {
     Added,
     Released,
     Rating,
+    Length,
 }
 
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::Name, Sort::Added, Sort::Released, Sort::Rating];
+    pub const ALL: [Sort; 5] = [Sort::Name, Sort::Added, Sort::Released, Sort::Rating, Sort::Length];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -103,24 +104,32 @@ impl Sort {
             Sort::Added => "Recently added",
             Sort::Released => "Release date",
             Sort::Rating => "Rating",
+            Sort::Length => "Length",
         }
     }
 
-    fn query(self) -> &'static str {
-        match self {
-            Sort::Name => "SortName&sortOrder=Ascending",
-            Sort::Added => "DateCreated,SortName&sortOrder=Descending",
-            Sort::Released => "PremiereDate,ProductionYear,SortName&sortOrder=Descending",
-            Sort::Rating => "CommunityRating,SortName&sortOrder=Descending",
-        }
+    /// Names from A, everything else from the newest, best or longest; `reverse` turns that around.
+    fn query(self, reverse: bool) -> String {
+        let (by, ascending) = match self {
+            Sort::Name => ("SortName", true),
+            Sort::Added => ("DateCreated,SortName", false),
+            Sort::Released => ("PremiereDate,ProductionYear,SortName", false),
+            Sort::Rating => ("CommunityRating,SortName", false),
+            Sort::Length => ("Runtime,SortName", false),
+        };
+        format!("{by}&sortOrder={}", if ascending != reverse { "Ascending" } else { "Descending" })
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     pub sort: Sort,
+    pub reverse: bool,
     pub unwatched: bool,
+    pub only_4k: bool,
     pub genre: Option<String>,
+    /// The first year of ten.
+    pub decade: Option<i32>,
 }
 
 const LIST_FIELDS: &str = "fields=Overview,Genres,ChildCount&enableImageTypes=Primary,Thumb,Backdrop,Logo&imageTypeLimit=1";
@@ -216,14 +225,6 @@ impl Client {
         self.get("QuickConnect/Enabled").unwrap_or(true)
     }
 
-    /// The picture a server shows to everyone, made of its own posters.
-    pub fn splash_url(&self) -> Option<String> {
-        let branding: Value = self.get("Branding/Configuration").ok()?;
-        // It changes as films are added, so ask for a new one each day.
-        let day = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() / 86_400);
-        branding["SplashscreenEnabled"].as_bool()?.then(|| format!("{}/Branding/Splashscreen?format=Jpg&quality=90&day={day}", self.address))
-    }
-
     pub fn quick_connect_start(&self) -> Result<QuickConnect> {
         self.post("QuickConnect/Initiate", &json!({}))
     }
@@ -276,12 +277,39 @@ impl Client {
 
     /// One page of what a library, collection or folder holds.
     pub fn children(&self, parent: &Item, filter: &Filter, start: usize, limit: usize) -> Result<ItemList> {
-        let kinds = library_kinds(parent);
-        let mut query = format!("Items?userId={}&parentId={}&startIndex={start}&limit={limit}&{LIST_FIELDS}", self.user_id, parent.id);
-        match kinds {
-            Some(kinds) => query += &format!("&recursive=true&includeItemTypes={kinds}&sortBy={}", filter.sort.query()),
+        self.get(&format!("{}&startIndex={start}&limit={limit}&{LIST_FIELDS}", self.children_query(parent, filter)))
+    }
+
+    /// How many come before the first name with this letter.
+    pub fn index_of(&self, parent: &Item, filter: &Filter, letter: char) -> Result<usize> {
+        let list: ItemList = self.get(&format!("{}&nameLessThan={letter}&limit=0", self.children_query(parent, filter)))?;
+        Ok(list.total_record_count)
+    }
+
+    /// One of them, by chance.
+    pub fn any_child(&self, parent: &Item, filter: &Filter) -> Result<Option<Item>> {
+        let total = self.get::<ItemList>(&format!("{}&limit=0", self.children_query(parent, filter)))?.total_record_count;
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_nanos() as usize / 1000);
+        Ok(self.children(parent, filter, seed % total.max(1), 1)?.items.into_iter().next())
+    }
+
+    fn children_query(&self, parent: &Item, filter: &Filter) -> String {
+        let sort = filter.sort.query(filter.reverse);
+        if parent.is("Genre") {
+            return format!("Items?userId={}&recursive=true&includeItemTypes=Movie,Series&genres={}&sortBy={sort}", self.user_id, encode(&parent.name));
+        }
+        let mut query = format!("Items?userId={}&parentId={}", self.user_id, parent.id);
+        match library_kinds(parent) {
+            Some(kinds) => query += &format!("&recursive=true&includeItemTypes={kinds}&sortBy={sort}"),
             None if parent.is("MusicAlbum") => query += "&sortBy=ParentIndexNumber,IndexNumber,SortName",
-            None => query += &format!("&sortBy={}", filter.sort.query()),
+            None => query += &format!("&sortBy={sort}"),
+        }
+        if filter.only_4k {
+            query += "&is4K=true";
+        }
+        if let Some(decade) = filter.decade {
+            let years: Vec<String> = (decade..decade + 10).map(|y| y.to_string()).collect();
+            query += &format!("&years={}", years.join(","));
         }
         if filter.unwatched {
             query += "&filters=IsUnplayed";
@@ -289,7 +317,12 @@ impl Client {
         if let Some(genre) = &filter.genre {
             query += &format!("&genres={}", encode(genre));
         }
-        self.get(&query)
+        query
+    }
+
+    /// The genres of all movies and shows.
+    pub fn all_genres(&self) -> Result<Vec<String>> {
+        Ok(self.list(&format!("Genres?userId={}&sortBy=SortName&includeItemTypes=Movie,Series", self.user_id))?.into_iter().map(|g| g.name).collect())
     }
 
     pub fn genres(&self, library: &Item) -> Result<Vec<String>> {

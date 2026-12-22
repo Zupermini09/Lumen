@@ -7,6 +7,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
 use crate::jellyfin::{ImageRef, Item, Person};
+use crate::session::{Picks, choose_tracks};
 
 pub struct Details {
     /// What the list knew; shown until the full story arrives.
@@ -18,6 +19,10 @@ pub struct Details {
     episodes: Loader<Vec<Item>>,
     next: Loader<Option<Item>>,
     more: bool,
+    /// Episodes before the one to watch next are folded away until asked for.
+    earlier: bool,
+    /// The episode whose whole text is open.
+    open: Option<String>,
 }
 
 impl Details {
@@ -39,6 +44,8 @@ impl Details {
             episodes: Loader::default(),
             next: Loader::default(),
             more: false,
+            earlier: false,
+            open: None,
         };
         let id = page.item.id.clone();
         if !page.item.is("Episode") {
@@ -89,11 +96,25 @@ impl Details {
         let long = overview.elided || self.more;
 
         let mut y = rect.bottom() - 30.0;
-        if !item.genres.is_empty() {
-            let genres = layout(ui, &item.genres.join(", "), Weight::Regular, 13.5, DIM, width, 1);
-            y -= genres.size().y;
-            ui.painter().galley(pos2(left, y), genres, DIM);
-            y -= 16.0;
+        let directors: Vec<&Person> = item.people.iter().filter(|p| p.kind.as_deref() == Some("Director")).take(2).collect();
+        if !item.genres.is_empty() || !directors.is_empty() {
+            y -= 20.0;
+            at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 20.0)), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (i, person) in directors.iter().enumerate() {
+                        label(ui, if i == 0 { "Directed by " } else { " and " }, Weight::Regular, 13.5, DIM, 1);
+                        if link(ui, &person.name, 13.5, white(0.86)).clicked() {
+                            cx.actions.push(Action::Person { id: person.id.clone(), name: person.name.clone() });
+                        }
+                    }
+                    if !directors.is_empty() {
+                        ui.add_space(18.0);
+                    }
+                    label(ui, &item.genres.join(", "), Weight::Regular, 13.5, DIM, 1);
+                });
+            });
+            y -= 14.0;
         }
         y -= overview.size().y;
         let overview_rect = Rect::from_min_size(pos2(left, y), overview.size());
@@ -104,7 +125,23 @@ impl Details {
                 self.more = !self.more;
             }
         }
-        y -= 22.0 + 44.0;
+        if let Some(line) = item.taglines.first().filter(|t| !t.is_empty()) {
+            let line = layout(ui, line, Weight::Semibold, 15.5, TEXT, width, 1);
+            y -= line.size().y + 5.0;
+            ui.painter().galley(pos2(left, y), line, TEXT);
+        }
+        y -= 16.0;
+        if !item.media_sources.is_empty() {
+            y -= 28.0;
+            at(ui, Rect::from_min_size(pos2(left, y), vec2(rect.width() - side * 2.0, 28.0)), |ui| tracks(ui, cx, &item));
+            y -= 8.0;
+        }
+        if let Some(target) = self.target().filter(|t| t.progress().is_some()) {
+            y -= 24.0;
+            progress_line(ui, &target, pos2(left, y));
+            y -= 2.0;
+        }
+        y -= 6.0 + 44.0;
         let buttons = Rect::from_min_size(pos2(left, y), vec2(rect.width() - side * 2.0, 44.0));
         at(ui, buttons, |ui| self.buttons(ui, cx, &item));
 
@@ -118,7 +155,7 @@ impl Details {
             ui.painter().galley(pos2(left, y), name, TEXT);
             y -= 10.0;
         }
-        let art = vec2(width * 0.8, (height * 0.24).min(170.0));
+        let art = vec2(width * 0.8, (height * 0.24).min(170.0).min(y - rect.top() - NAV_HEIGHT - 6.0).max(20.0));
         let taken = title_art(ui, cx, &item, item.headline(), pos2(left, y), art, 52.0);
         if item.is("Episode")
             && let Some(series) = &item.series_id
@@ -131,23 +168,17 @@ impl Details {
         }
     }
 
+    /// What the big button plays.
+    fn target(&mut self) -> Option<Item> {
+        if self.item.is("Series") { self.next.get().and_then(|n| n.clone()) } else { Some(self.item.clone()) }
+    }
+
     fn buttons(&mut self, ui: &mut Ui, cx: &mut Cx, item: &Item) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let next = self.next.get().and_then(|n| n.clone());
-            let (target, text) = if item.is("Series") {
-                match &next {
-                    Some(episode) => {
-                        let verb = if episode.progress().is_some() { "Resume" } else { "Play" };
-                        (episode.clone(), format!("{verb} {}", episode.episode_code().unwrap_or_default()))
-                    }
-                    None => (item.clone(), "Play".into()),
-                }
-            } else if item.progress().is_some() {
-                (item.clone(), "Resume".into())
-            } else {
-                (item.clone(), "Play".into())
-            };
+            let target = self.target().unwrap_or_else(|| item.clone());
+            let verb = if target.progress().is_some() { "Resume" } else { "Play" };
+            let text = if item.is("Series") { format!("{verb} {}", target.episode_code().unwrap_or_default()) } else { verb.to_owned() };
             if primary_button(ui, icon::PLAY, text.trim()).clicked() {
                 cx.actions.push(Action::Play(target.clone(), None));
             }
@@ -155,23 +186,16 @@ impl Details {
                 cx.actions.push(Action::Play(target.clone(), Some(0)));
             }
             let listed = item.user_data.is_favorite;
-            let (glyph, name) = if listed { (icon::CHECK, "Remove from My List") } else { (icon::PLUS, "Add to My List") };
+            let (glyph, name) = if listed { (icon::MINUS, "Remove from My List") } else { (icon::PLUS, "Add to My List") };
             if icon_button(ui, glyph, 44.0, name, true, listed).clicked() {
                 self.item.user_data.is_favorite = !listed;
                 cx.set_favorite(&item.id, !listed);
             }
             let seen = item.user_data.played;
             let name = if seen { "Mark as not watched" } else { "Mark as watched" };
-            if icon_button(ui, icon::EYE, 44.0, name, true, seen).clicked() {
+            if icon_button(ui, icon::CHECK, 44.0, name, true, seen).clicked() {
                 self.item.user_data.played = !seen;
                 cx.set_played(&item.id, !seen);
-            }
-            if let Some(progress) = target.progress() {
-                let left = format!("{} left", duration(target.runtime_ms() - target.resume_ms()));
-                let galley = layout(ui, &left, Weight::Regular, 13.5, DIM, 200.0, 1);
-                let (rect, _) = ui.allocate_exact_size(vec2(130.0 + galley.size().x + 12.0, 44.0), Sense::hover());
-                progress_bar(ui.painter(), Rect::from_min_size(pos2(rect.left() + 4.0, rect.center().y - 2.0), vec2(122.0, 4.0)), progress);
-                ui.painter().galley(pos2(rect.left() + 140.0, rect.center().y - galley.size().y / 2.0), galley, DIM);
             }
         });
     }
@@ -187,7 +211,7 @@ impl Details {
                 if seasons.len() == 1 {
                     label(ui, name, Weight::Semibold, 20.0, TEXT, 1);
                 } else {
-                    dropdown(ui, name, |ui| {
+                    title_dropdown(ui, name, |ui| {
                         for season in seasons.iter() {
                             if choice(ui, &season.name, Some(&season.id) == self.season.as_ref()) {
                                 chosen = Some(season.id.clone());
@@ -200,9 +224,10 @@ impl Details {
         }
         if let Some(season) = chosen {
             self.season = Some(season);
+            self.earlier = false;
             self.load_episodes(cx, true);
         }
-        let current = if self.item.is("Episode") { Some(self.item.id.clone()) } else { None };
+        let current = self.target().map(|t| t.id);
         let Some(episodes) = self.episodes.get() else {
             if self.episodes.loading() {
                 ui.add_space(40.0);
@@ -211,37 +236,53 @@ impl Details {
             }
             return;
         };
-        for episode in episodes.iter() {
-            episode_line(ui, cx, episode, side, current.as_ref() == Some(&episode.id));
+        // Start at what is next, with the one before it for the memory.
+        let at_index = current.as_ref().and_then(|c| episodes.iter().position(|e| e.id == *c)).unwrap_or(0);
+        let hidden = if self.earlier || at_index < 3 { 0 } else { at_index - 1 };
+        if hidden > 0 {
+            ui.horizontal(|ui| {
+                ui.add_space(side);
+                if link(ui, &format!("Show {hidden} earlier episode{}", if hidden == 1 { "" } else { "s" }), 14.0, DIM).clicked() {
+                    self.earlier = true;
+                }
+            });
+            ui.add_space(10.0);
+        }
+        for episode in episodes.iter().skip(hidden) {
+            let open = self.open.as_ref() == Some(&episode.id);
+            if episode_line(ui, cx, episode, side, current.as_ref() == Some(&episode.id), open) {
+                self.open = (!open).then(|| episode.id.clone());
+            }
         }
         ui.add_space(26.0);
     }
 
     fn cast(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let people: Vec<&Person> = self.item.people.iter().filter(|p| matches!(p.kind.as_deref(), Some("Actor" | "Director" | "GuestStar"))).take(24).collect();
+        let of = |kinds: &'static [&str]| self.item.people.iter().filter(move |p| p.kind.as_deref().is_some_and(|k| kinds.contains(&k)));
+        let people: Vec<&Person> = of(&["Actor", "GuestStar"]).take(24).chain(of(&["Director"])).collect();
         if people.is_empty() {
             return;
         }
-        section_title(ui, "Cast");
+        section_title(ui, "Cast and crew");
         ui.add_space(4.0);
-        strip(ui, "cast", people.len(), vec2(116.0, 176.0), |ui, i| {
+        strip(ui, "cast", people.len(), vec2(108.0, 176.0), |ui, i| {
             let person = people[i];
-            let (rect, response) = ui.allocate_exact_size(vec2(116.0, 176.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(108.0, 176.0), Sense::click());
             if !ui.is_rect_visible(rect) {
                 return;
             }
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &person.name));
             let lift = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.15);
-            let face = Rect::from_min_size(rect.min + vec2(4.0, 0.0), Vec2::splat(108.0)).expand(2.0 * lift);
+            let face = Rect::from_min_size(rect.min, Vec2::splat(108.0)).expand(2.0 * lift);
             ui.painter().circle_filled(face.center(), face.width() / 2.0, SURFACE_HIGH);
             let image = person.primary_image_tag.as_ref().map(|tag| ImageRef::new(&person.id, "Primary", tag));
             if !picture(ui, cx, image.as_ref(), face, face.width() / 2.0, 0.15, 1.0) && image.is_none() {
                 ui.painter().text(face.center(), Align2::CENTER_CENTER, icon::USER, Weight::Line.font(36.0), FAINT);
             }
-            let name = layout(ui, &person.name, Weight::Medium, 13.5, TEXT, 116.0, 1);
+            let name = layout(ui, &person.name, Weight::Medium, 13.5, TEXT, 114.0, 1);
             ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, rect.top() + 118.0), name, TEXT);
             let role = person.role.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| person.kind.clone().unwrap_or_default());
-            let role = layout(ui, &role, Weight::Regular, 12.5, DIM, 116.0, 1);
+            let role = layout(ui, &role, Weight::Regular, 12.5, DIM, 114.0, 1);
             ui.painter().galley(pos2(rect.center().x - role.size().x / 2.0, rect.top() + 138.0), role, DIM);
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 cx.actions.push(Action::Person { id: person.id.clone(), name: person.name.clone() });
@@ -289,21 +330,97 @@ impl Details {
     }
 }
 
-fn episode_line(ui: &mut Ui, cx: &mut Cx, episode: &Item, side: f32, current: bool) {
+/// Which version, sound and subtitles the button above will play.
+fn tracks(ui: &mut Ui, cx: &mut Cx, item: &Item) {
+    let before = cx.picks_for(item);
+    let mut picks = before.clone();
+    let Some(source) = item.media_sources.iter().find(|s| picks.source.is_some() && s.id == picks.source).or(item.media_sources.first()) else { return };
+    let (audio, subtitle) = choose_tracks(source, &cx.settings);
+    let (audio, subtitle) = (picks.audio.or(audio), picks.subtitle.unwrap_or(subtitle));
+    let plain = |ui: &mut Ui, text: &str| {
+        let galley = layout(ui, text, Weight::Medium, 14.0, DIM, 320.0, 1);
+        let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, 28.0), Sense::hover());
+        ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, DIM);
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 26.0;
+        let summary = source.summary();
+        if item.media_sources.len() > 1 {
+            text_dropdown(ui, &summary, |ui| {
+                for version in &item.media_sources {
+                    let name = version.name.clone().unwrap_or_else(|| version.summary());
+                    if track_choice(ui, &name, &version.summary(), version.id == source.id) && version.id != source.id {
+                        // The other file has tracks of its own.
+                        picks = Picks { source: version.id.clone(), ..Default::default() };
+                    }
+                }
+            });
+        } else if !summary.is_empty() {
+            plain(ui, &summary);
+        }
+        let sounds = source.tracks("Audio");
+        if let Some(sound) = sounds.iter().find(|t| Some(t.index) == audio).or(sounds.first()) {
+            let format = source.streams("Audio").find(|s| s.index == sound.index).map(|s| s.format()).unwrap_or_default();
+            let text = format!("{} {format}", sound.name);
+            if sounds.len() == 1 {
+                plain(ui, &text);
+            } else {
+                text_dropdown(ui, &text, |ui| {
+                    for track in &sounds {
+                        if track_choice(ui, &track.name, &track.detail, Some(track.index) == audio) {
+                            picks.audio = Some(track.index);
+                        }
+                    }
+                });
+            }
+        }
+        let subtitles = source.tracks("Subtitle");
+        if !subtitles.is_empty() {
+            let current = subtitles.iter().find(|t| Some(t.index) == subtitle).map_or("Off", |t| t.name.as_str());
+            text_dropdown(ui, &format!("Subtitles: {current}"), |ui| {
+                if choice(ui, "Off", subtitle.is_none()) {
+                    picks.subtitle = Some(None);
+                }
+                for track in &subtitles {
+                    if track_choice(ui, &track.name, &track.detail, Some(track.index) == subtitle) {
+                        picks.subtitle = Some(Some(track.index));
+                    }
+                }
+            });
+        }
+    });
+    if picks != before {
+        cx.picks.insert(item.id.clone(), picks);
+    }
+}
+
+/// The picture plays; the text opens up when there is more of it, which is what true stands for.
+fn episode_line(ui: &mut Ui, cx: &mut Cx, episode: &Item, side: f32, current: bool, open: bool) -> bool {
     let page = ui.available_width();
-    let still_width = (page * 0.17).clamp(180.0, 270.0);
+    let still_width = (page * 0.17).clamp(180.0, 250.0);
     let still_height = still_width * 9.0 / 16.0;
-    let (space, response) = ui.allocate_exact_size(vec2(page, still_height + 24.0), Sense::click());
+    let width = (page - side * 2.0 - still_width - 24.0).min(640.0);
+    let overview = layout(ui, episode.overview.as_deref().unwrap_or(""), Weight::Regular, 14.0, DIM, width, if open { 30 } else { 2 });
+    let height = (68.0 + overview.size().y).max(still_height) + 24.0;
+    let (space, response) = ui.allocate_exact_size(vec2(page, height), Sense::click());
     if !ui.is_rect_visible(space) {
-        return;
+        return false;
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, episode.subtitle()));
     let line = space.shrink2(vec2(side - 12.0, 0.0));
-    let active = response.hovered() || response.has_focus() || response.context_menu_opened();
+    let long = overview.elided || open;
+    let text_area = Rect::from_min_size(pos2(line.left() + still_width + 36.0, line.top() + 64.0), overview.size());
+    let text = long.then(|| ui.interact(text_area, response.id.with("text"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand));
+    let on_text = text.as_ref().is_some_and(|t| t.hovered());
+    let active = (response.hovered() && !on_text) || response.has_focus() || response.context_menu_opened();
     let hover = ui.ctx().animate_bool_with_time(response.id, active, 0.12);
-    ui.painter().rect_filled(line, 12.0, white(if current { 0.07 } else { 0.0 } + hover * 0.06));
+    ui.painter().rect_filled(line, 10.0, white(hover * 0.06));
 
     let still = Rect::from_min_size(line.min + vec2(12.0, 12.0), vec2(still_width, still_height));
+    if current {
+        let bar = Rect::from_min_size(pos2(line.left() - 2.0, still.top()), vec2(3.0, still_height));
+        ui.painter().rect_filled(bar, 1.5, GLOW);
+    }
     ui.painter().rect_filled(still, 8.0, SURFACE);
     picture(ui, cx, episode.wide().as_ref(), still, 8.0, 0.4, if episode.user_data.played { 0.55 } else { 1.0 });
     if let Some(progress) = episode.progress() {
@@ -314,28 +431,35 @@ fn episode_line(ui: &mut Ui, cx: &mut Cx, episode: &Item, side: f32, current: bo
         ui.painter().text(still.center() + vec2(1.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, Weight::Icon.font(20.0), white(hover));
     }
 
-    let left = still.right() + 22.0;
-    let width = (line.right() - left - 96.0).min(860.0);
+    let left = text_area.left();
     let number = episode.index_number.map(|n| format!("{n}.  ")).unwrap_or_default();
     let title = layout(ui, &format!("{number}{}", episode.name), Weight::Semibold, 16.0, TEXT, width, 1);
-    let rows = ((still_height - 30.0) / 21.0).floor().clamp(2.0, 4.0) as usize;
-    let overview = layout(ui, episode.overview.as_deref().unwrap_or(""), Weight::Regular, 14.0, DIM, width, rows);
-    let mut y = still.top() + 2.0;
-    ui.painter().galley(pos2(left, y), title.clone(), TEXT);
-    y += title.size().y + 4.0;
-    ui.painter().galley(pos2(left, y), overview, DIM);
-
-    let length = layout(ui, &duration(episode.runtime_ms()), Weight::Regular, 13.5, DIM, 90.0, 1);
-    if episode.runtime_ms() > 0 {
-        ui.painter().galley(pos2(line.right() - 16.0 - length.size().x, still.top() + 4.0), length, DIM);
+    ui.painter().galley(pos2(left, still.top()), title, TEXT);
+    let mut facts = Vec::new();
+    if current {
+        facts.push(match episode.progress() {
+            Some(_) => format!("{} left", duration(episode.runtime_ms() - episode.resume_ms())),
+            None => "Up next".to_owned(),
+        });
     }
+    if episode.runtime_ms() > 0 && episode.progress().is_none() {
+        facts.push(duration(episode.runtime_ms()));
+    }
+    facts.extend(episode.premiere_date.as_deref().and_then(date));
+    let mut x = left;
     if episode.user_data.played {
-        ui.painter().text(pos2(line.right() - 16.0, still.top() + 38.0), Align2::RIGHT_CENTER, icon::CHECK, Weight::Line.font(17.0), DIM);
+        ui.painter().text(pos2(x, still.top() + 37.0), Align2::LEFT_CENTER, icon::CHECK, Weight::Line.font(14.0), DIM);
+        x += 20.0;
     }
+    let facts = layout(ui, &facts.join("  ·  "), Weight::Regular, 13.0, DIM, width, 1);
+    ui.painter().galley(pos2(x, still.top() + 37.0 - facts.size().y / 2.0), facts, DIM);
+    ui.painter().galley(text_area.min, overview, if on_text { TEXT } else { DIM });
+
     response.context_menu(|ui| item_menu(ui, cx, episode));
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         cx.actions.push(Action::Play(episode.clone(), None));
     }
+    text.is_some_and(|t| t.clicked())
 }
 
 impl Page for Details {

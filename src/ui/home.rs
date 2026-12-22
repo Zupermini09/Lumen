@@ -7,11 +7,8 @@ use egui_phosphor::regular as icon;
 
 use super::theme::*;
 use super::widgets::*;
-use super::{Action, Cx, Page, loader::Loader, soon};
+use super::{Action, Cx, Page, loader::Loader};
 use crate::jellyfin::Item;
-
-/// How long each suggestion stays.
-const TURN: f32 = 14.0;
 
 pub struct Home {
     featured: Loader<Vec<Item>>,
@@ -45,11 +42,17 @@ impl Home {
     }
 
     fn hero(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let height = (ui.ctx().content_rect().height() * 0.76).clamp(440.0, 900.0);
+        let height = (ui.ctx().content_rect().height() * 0.64).clamp(430.0, 760.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let items = self.featured.get().map(|i| i.clone()).unwrap_or_default();
+        // First what the viewer is in the middle of, then things they have not seen.
+        let mut items: Vec<Item> = self.resume.get().and_then(|r| r.first().cloned()).into_iter().collect();
+        items.extend(self.featured.get().map(|i| i.clone()).unwrap_or_default());
+        items.truncate(6);
+        if self.resume.loading() && self.resume.get().is_none() {
+            items.clear();
+        }
         let Some(item) = items.get(self.shown.min(items.len().saturating_sub(1))) else {
-            if self.featured.loading() {
+            if self.featured.loading() || self.resume.loading() {
                 spinner(ui, rect.center(), 20.0);
             }
             return;
@@ -70,13 +73,23 @@ impl Home {
         let width = (rect.width() * 0.42).clamp(340.0, 620.0);
         let overview = layout(ui, item.overview.as_deref().unwrap_or(""), Weight::Regular, 15.5, white(0.86), width, 3);
         let mut y = rect.bottom() - 76.0 - 44.0;
+        let resume = item.progress().is_some();
+        if resume {
+            y -= 24.0;
+            progress_line(ui, item, pos2(left, y + 58.0));
+        }
         at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 44.0)), |ui| {
+            let verb = match (resume, item.episode_code()) {
+                (true, Some(code)) => format!("Resume {code}"),
+                (true, None) => "Resume".into(),
+                _ => "Play".to_owned(),
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if primary_button(ui, icon::PLAY, "Play").clicked() {
+                if primary_button(ui, icon::PLAY, &verb).clicked() {
                     cx.actions.push(Action::Play(item.clone(), None));
                 }
-                if quiet_button(ui, icon::INFO, "More info").clicked() {
+                if quiet_button(ui, "", "Details").clicked() {
                     cx.actions.push(Action::Open(item.clone()));
                 }
             });
@@ -86,7 +99,13 @@ impl Home {
         y -= 32.0;
         at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 22.0)), |ui| meta_line(ui, item, white(0.86)));
         y -= 18.0;
-        title_art(ui, cx, item, &item.name, pos2(left, y), vec2(width * 0.85, (height * 0.24).min(170.0)), 54.0);
+        if item.is("Episode") {
+            let name = layout(ui, &item.subtitle(), Weight::Semibold, 18.0, TEXT, width, 1);
+            y -= name.size().y;
+            ui.painter().galley(pos2(left, y), name, TEXT);
+            y -= 10.0;
+        }
+        title_art(ui, cx, item, item.headline(), pos2(left, y), vec2(width * 0.85, (height * 0.24).min(170.0).min(y - rect.top() - NAV_HEIGHT - 6.0).max(20.0)), 54.0);
 
         // Which of the suggestions this is.
         if items.len() > 1 {
@@ -95,18 +114,14 @@ impl Home {
                 let center = pos2(rect.right() - side - (items.len() - 1 - i) as f32 * 18.0 - 6.0, rect.bottom() - 98.0);
                 let dot = ui.interact(Rect::from_center_size(center, Vec2::splat(18.0)), ui.scope_id().with(("dot", i)), Sense::click());
                 let on = i == self.shown;
-                ui.painter().circle_filled(center, if on { 4.5 } else { 3.5 }, white(if on || dot.hovered() { 1.0 } else { 0.4 }));
+                ui.painter().circle_filled(center, 3.0, white(if on { 1.0 } else if dot.hovered() { 0.7 } else { 0.32 }));
                 if dot.clicked() {
                     chosen = Some(i);
                 }
             }
-            if age > TURN && !ui.rect_contains_pointer(Rect::from_min_size(pos2(left, rect.center().y), vec2(width, height / 2.0))) {
-                chosen = Some((self.shown + 1) % items.len());
-            }
             if let Some(i) = chosen {
                 self.turn_to(i);
             }
-            soon(ui, 500);
         }
     }
 }
@@ -142,7 +157,7 @@ impl Page for Home {
             return 0.0;
         }
         let output = eframe::egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let empty = self.featured.get().is_some_and(|f| f.is_empty());
+            let empty = self.featured.get().is_some_and(|f| f.is_empty()) && self.resume.get().is_some_and(|r| r.is_empty());
             if empty {
                 ui.add_space(NAV_HEIGHT + 24.0);
             } else {

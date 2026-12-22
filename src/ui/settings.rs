@@ -2,7 +2,6 @@
 
 use eframe::egui::{self, OpenUrl, ScrollArea, Sense, Ui, pos2, vec2};
 
-use super::library::page_title;
 use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
@@ -70,12 +69,14 @@ impl Page for SettingsPage {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> f32 {
         let before = cx.settings.clone();
         let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            page_title(ui, "Settings");
-            let side = margin(ui.available_width());
+            ui.add_space(NAV_HEIGHT + 20.0);
+            let page = ui.available_width();
+            let width = (page - margin(page) * 2.0).min(680.0);
             ui.horizontal_top(|ui| {
-                ui.add_space(side);
+                ui.add_space((page - width) / 2.0);
                 ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - side).min(760.0));
+                    ui.set_width(width);
+                    label(ui, "Settings", Weight::Bold, 30.0, TEXT, 1);
                     self.contents(ui, cx);
                 });
             });
@@ -94,117 +95,120 @@ impl Page for SettingsPage {
 impl SettingsPage {
     fn contents(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let s = &mut cx.settings;
-        group(ui, "Playback");
-        let players = [(EngineChoice::Automatic, "VLC, then mpv"), (EngineChoice::VlcOnly, "Only VLC"), (EngineChoice::MpvOnly, "Only mpv")];
-        line(ui, "Video player", "Lumen uses VLC, and switches to mpv by itself when VLC does not work.", |ui| {
-            dropdown(ui, name_of(&players, s.engine), |ui| {
-                for (value, name) in players {
-                    if choice(ui, name, s.engine == value) {
-                        s.engine = value;
-                    }
-                }
-            });
-        });
-        line(ui, "Quality", "Original plays the file as it is. Lower it if your connection is slow.", |ui| {
-            dropdown(ui, name_of(QUALITIES, s.max_bitrate), |ui| {
-                for (value, name) in QUALITIES {
-                    if choice(ui, name, s.max_bitrate == *value) {
-                        s.max_bitrate = *value;
-                    }
-                }
-            });
-        });
-        line(ui, "Use the graphics card", "Saves power and keeps 4K smooth. Turn it off if the picture looks wrong.", |ui| {
-            switch(ui, &mut s.hardware_decoding, "Use the graphics card");
-        });
-        line(ui, "Play the next episode", "Starts by itself when an episode is over.", |ui| {
-            switch(ui, &mut s.autoplay_next, "Play the next episode");
-        });
-        let skips = [(SkipMode::Ask, "Show a button"), (SkipMode::Always, "Skip by itself"), (SkipMode::Never, "Do nothing")];
-        for (title, value) in [("Intros", &mut s.skip_intros), ("Credits", &mut s.skip_credits)] {
-            line(ui, title, "Works where your server knows where they are.", |ui| {
-                dropdown(ui, name_of(&skips, *value), |ui| {
-                    for (mode, name) in skips {
-                        if choice(ui, name, *value == mode) {
-                            *value = mode;
+        group(ui, "Playback", |ui| {
+            let players = [(EngineChoice::Automatic, "VLC, then mpv"), (EngineChoice::VlcOnly, "Only VLC"), (EngineChoice::MpvOnly, "Only mpv")];
+            line(ui, "Video player", "mpv takes over when VLC does not work.", |ui| {
+                text_dropdown(ui, name_of(&players, s.engine), |ui| {
+                    for (value, name) in players {
+                        if choice(ui, name, s.engine == value) {
+                            s.engine = value;
                         }
                     }
                 });
             });
-        }
-        line(ui, "Skip back and forward by", "With the arrow keys and the buttons in the player.", |ui| {
-            dropdown(ui, &format!("{} seconds", s.skip_seconds), |ui| {
-                for seconds in [5, 10, 15, 30] {
-                    if choice(ui, &format!("{seconds} seconds"), s.skip_seconds == seconds) {
-                        s.skip_seconds = seconds;
-                    }
-                }
-            });
-        });
-
-        group(ui, "Sound and subtitles");
-        for (title, text, value) in [
-            ("Spoken language", "Picked when a movie has it.", &mut s.audio_language),
-            ("Subtitle language", "Picked when a movie has it.", &mut s.subtitle_language),
-        ] {
-            line(ui, title, text, |ui| {
-                let current = LANGUAGES.iter().find(|(code, _)| value.as_deref() == Some(*code)).map_or("As on the server", |(_, n)| n);
-                dropdown(ui, current, |ui| {
-                    if choice(ui, "As on the server", value.is_none()) {
-                        *value = None;
-                    }
-                    for (code, name) in LANGUAGES {
-                        if choice(ui, name, value.as_deref() == Some(*code)) {
-                            *value = Some((*code).into());
+            line(ui, "Quality", "", |ui| {
+                text_dropdown(ui, name_of(QUALITIES, s.max_bitrate), |ui| {
+                    for (value, name) in QUALITIES {
+                        if choice(ui, name, s.max_bitrate == *value) {
+                            s.max_bitrate = *value;
                         }
                     }
                 });
             });
-        }
-        let modes = [
-            (SubtitleMode::Automatic, "When needed"),
-            (SubtitleMode::Always, "Always"),
-            (SubtitleMode::OnlyForced, "Only foreign parts"),
-            (SubtitleMode::Off, "Off"),
-        ];
-        line(ui, "Show subtitles", "", |ui| {
-            dropdown(ui, name_of(&modes, s.subtitle_mode), |ui| {
-                for (value, name) in modes {
-                    if choice(ui, name, s.subtitle_mode == value) {
-                        s.subtitle_mode = value;
-                    }
-                }
+            line(ui, "Use the graphics card", "Turn this off if the picture looks wrong.", |ui| {
+                switch(ui, &mut s.hardware_decoding, "Use the graphics card");
             });
-        });
-        line(ui, "Subtitle size", "", |ui| {
-            dropdown(ui, name_of(SUBTITLE_SIZES, s.subtitle_scale), |ui| {
-                for (value, name) in SUBTITLE_SIZES {
-                    if choice(ui, name, s.subtitle_scale == *value) {
-                        s.subtitle_scale = *value;
-                    }
-                }
+            line(ui, "Play the next episode", "", |ui| {
+                switch(ui, &mut s.autoplay_next, "Play the next episode");
             });
-        });
-
-        group(ui, "Players on this computer");
-        let mut check = false;
-        match self.engines.get() {
-            Some(engines) => {
-                for (kind, state) in engines.iter() {
-                    let text = match state {
-                        Ok(version) => format!("Ready, version {version}"),
-                        Err(problem) => problem.clone(),
-                    };
-                    line(ui, kind.name(), &text, |ui| {
-                        if state.is_err() && link(ui, "Download", 14.5, TEXT).clicked() {
-                            ui.ctx().open_url(OpenUrl::new_tab(kind.website()));
+            let skips = [(SkipMode::Ask, "Show a button"), (SkipMode::Always, "Skip by itself"), (SkipMode::Never, "Do nothing")];
+            for (title, value) in [("Intros", &mut s.skip_intros), ("Credits", &mut s.skip_credits)] {
+                line(ui, title, "", |ui| {
+                    text_dropdown(ui, name_of(&skips, *value), |ui| {
+                        for (mode, name) in skips {
+                            if choice(ui, name, *value == mode) {
+                                *value = mode;
+                            }
                         }
                     });
-                }
-                check = engines.iter().any(|(_, s)| s.is_err());
+                });
             }
-            None => line(ui, "Looking…", "", |_| {}),
-        }
+            line(ui, "Skip back and forward by", "", |ui| {
+                text_dropdown(ui, &format!("{} seconds", s.skip_seconds), |ui| {
+                    for seconds in [5, 10, 15, 30] {
+                        if choice(ui, &format!("{seconds} seconds"), s.skip_seconds == seconds) {
+                            s.skip_seconds = seconds;
+                        }
+                    }
+                });
+            });
+        });
+
+        group(ui, "Sound and subtitles", |ui| {
+            for (title, value) in [
+                ("Spoken language", &mut s.audio_language),
+                ("Subtitle language", &mut s.subtitle_language),
+            ] {
+                line(ui, title, "", |ui| {
+                    let current = LANGUAGES.iter().find(|(code, _)| value.as_deref() == Some(*code)).map_or("As on the server", |(_, n)| n);
+                    text_dropdown(ui, current, |ui| {
+                        if choice(ui, "As on the server", value.is_none()) {
+                            *value = None;
+                        }
+                        for (code, name) in LANGUAGES {
+                            if choice(ui, name, value.as_deref() == Some(*code)) {
+                                *value = Some((*code).into());
+                            }
+                        }
+                    });
+                });
+            }
+            let modes = [
+                (SubtitleMode::Automatic, "When needed"),
+                (SubtitleMode::Always, "Always"),
+                (SubtitleMode::OnlyForced, "Only foreign parts"),
+                (SubtitleMode::Off, "Off"),
+            ];
+            line(ui, "Show subtitles", "", |ui| {
+                text_dropdown(ui, name_of(&modes, s.subtitle_mode), |ui| {
+                    for (value, name) in modes {
+                        if choice(ui, name, s.subtitle_mode == value) {
+                            s.subtitle_mode = value;
+                        }
+                    }
+                });
+            });
+            line(ui, "Subtitle size", "", |ui| {
+                text_dropdown(ui, name_of(SUBTITLE_SIZES, s.subtitle_scale), |ui| {
+                    for (value, name) in SUBTITLE_SIZES {
+                        if choice(ui, name, s.subtitle_scale == *value) {
+                            s.subtitle_scale = *value;
+                        }
+                    }
+                });
+            });
+        });
+
+        let mut check = false;
+        group(ui, "Players on this computer", |ui| {
+            match self.engines.get() {
+                Some(engines) => {
+                    for (kind, state) in engines.iter() {
+                        let text = match state {
+                            Ok(version) => format!("Ready, version {version}"),
+                            Err(problem) => problem.clone(),
+                        };
+                        line(ui, kind.name(), &text, |ui| {
+                            if state.is_err() && link(ui, "Download", 14.5, TEXT).clicked() {
+                                ui.ctx().open_url(OpenUrl::new_tab(kind.website()));
+                            }
+                        });
+                    }
+                    check = engines.iter().any(|(_, s)| s.is_err());
+                }
+                None => line(ui, "Looking…", "", |_| {}),
+            }
+        });
         if check {
             ui.add_space(8.0);
             if link(ui, "Look again", 14.5, DIM).clicked() {
@@ -212,41 +216,57 @@ impl SettingsPage {
             }
         }
 
-        group(ui, "Account");
         let server = cx.settings.server.clone().unwrap_or_default();
-        line(ui, &server.user_name, &format!("{}, {}", server.name, cx.client.host()), |ui| {
-            if link(ui, "Sign out", 14.5, RED).clicked() {
-                cx.actions.push(Action::SignOut);
-            }
+        group(ui, "Account", |ui| {
+            line(ui, &server.user_name, &format!("{}, {}", server.name, cx.client.host()), |ui| {
+                if link(ui, "Sign out", 14.5, RED).clicked() {
+                    cx.actions.push(Action::SignOut);
+                }
+            });
+            line(ui, "Lumen", concat!("Version ", env!("CARGO_PKG_VERSION")), |ui| {
+                if link(ui, "Open the log", 14.5, DIM).clicked() {
+                    let path = config::log_file().display().to_string().replace('\\', "/");
+                    ui.ctx().open_url(OpenUrl::new_tab(format!("file:///{}", path.trim_start_matches('/'))));
+                }
+            });
         });
-        line(ui, "Lumen", concat!("Version ", env!("CARGO_PKG_VERSION")), |ui| {
-            if link(ui, "Open the log", 14.5, DIM).clicked() {
-                let path = config::log_file().display().to_string().replace('\\', "/");
-                ui.ctx().open_url(OpenUrl::new_tab(format!("file:///{}", path.trim_start_matches('/'))));
-            }
-        });
+
     }
 }
 
-fn group(ui: &mut Ui, title: &str) {
-    ui.add_space(26.0);
-    label(ui, title, Weight::Semibold, 20.0, TEXT, 1);
-    ui.add_space(6.0);
+/// Lines that belong together, on one block.
+fn group(ui: &mut Ui, title: &str, lines: impl FnOnce(&mut Ui)) {
+    ui.add_space(28.0);
+    ui.horizontal(|ui| {
+        ui.add_space(INSET);
+        label(ui, title, Weight::Semibold, 14.0, DIM, 1);
+    });
+    ui.add_space(8.0);
+    egui::Frame::new().fill(SURFACE).corner_radius(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        lines(ui);
+    });
 }
+
+const INSET: f32 = 16.0;
 
 fn line(ui: &mut Ui, title: &str, text: &str, control: impl FnOnce(&mut Ui)) {
     let width = ui.available_width();
-    let title = layout(ui, title, Weight::Medium, 15.0, TEXT, width - 250.0, 1);
-    let text = layout(ui, text, Weight::Regular, 13.5, DIM, width - 250.0, 3);
-    let text_height = if text.is_empty() { 0.0 } else { text.size().y + 2.0 };
-    let height = (title.size().y + text_height + 24.0).max(60.0);
+    let title = layout(ui, title, Weight::Regular, 15.0, TEXT, width - 250.0, 1);
+    let bare = text.is_empty();
+    let text = layout(ui, text, Weight::Regular, 13.0, DIM, width - 220.0, 4);
+    let text_height = if bare { 0.0 } else { text.size().y };
+    let height = (title.size().y + text_height + 20.0).max(46.0);
+    let first = ui.cursor().top() <= ui.max_rect().top() + 1.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let mut y = rect.center().y - (title.size().y + text_height) / 2.0;
-    let line = title.size().y + 2.0;
+    let rect = rect.shrink2(vec2(INSET, 0.0));
+    if !first {
+        ui.painter().hline(rect.left()..=rect.right() + INSET, rect.top(), egui::Stroke::new(1.0, white(0.07)));
+    }
+    let y = rect.center().y - (title.size().y + text_height) / 2.0;
+    ui.painter().galley(pos2(rect.left(), y + title.size().y), text, DIM);
     ui.painter().galley(pos2(rect.left(), y), title, TEXT);
-    y += line;
-    ui.painter().galley(pos2(rect.left(), y), text, DIM);
-    ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, white(0.07)));
     at(ui, rect, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });

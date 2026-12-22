@@ -129,21 +129,6 @@ pub fn meta_line(ui: &mut Ui, item: &Item, color: Color32) {
         if let Some(rating) = item.official_rating.as_deref().filter(|r| !r.is_empty()) {
             tag(ui, rating);
         }
-        let badges = item.media_sources.first();
-        if let Some(video) = badges.and_then(|s| s.video()) {
-            if let Some(resolution) = video.resolution() {
-                tag(ui, resolution);
-            }
-            if let Some(range) = video.dynamic_range() {
-                tag(ui, range);
-            }
-        }
-        let sound = badges.and_then(|s| s.streams("Audio").filter_map(|a| a.channels).max());
-        match sound {
-            Some(8..) => tag(ui, "7.1"),
-            Some(6..) => tag(ui, "5.1"),
-            _ => {}
-        }
     });
 }
 
@@ -164,6 +149,14 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// "2019-03-12T00:00:00Z" as "12 Mar 2019".
+pub fn date(text: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = text.get(..10)?.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<u32>().ok()?);
+    Some(format!("{day} {} {year}", MONTHS.get(month.checked_sub(1)?)?))
+}
+
 /// "1:02:03" or "4:05".
 pub fn clock(ms: i64) -> String {
     let s = ms.max(0) / 1000;
@@ -177,7 +170,7 @@ pub fn progress_bar(painter: &egui::Painter, rect: Rect, progress: f32) {
 
 // ---- Buttons ----
 
-fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
+pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
     if response.has_focus() {
         ui.painter().rect_stroke(rect.expand(3.0), radius + 3.0, Stroke::new(2.0, TEXT), StrokeKind::Outside);
     }
@@ -226,6 +219,19 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
 }
 
+/// The way back: an arrow and nothing around it until the pointer comes.
+pub fn back_button(ui: &mut Ui) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+    ui.painter().circle_filled(rect.center(), 18.0, black(0.35 * hover));
+    // A soft shadow keeps it readable on bright pictures.
+    ui.painter().text(rect.center() + vec2(-1.0, 1.0), Align2::CENTER_CENTER, icon::CARET_LEFT, Weight::Line.font(22.0), black(0.5));
+    ui.painter().text(rect.center() + vec2(-1.0, 0.0), Align2::CENTER_CENTER, icon::CARET_LEFT, Weight::Line.font(22.0), white(0.85 + 0.15 * hover));
+    focus_ring(ui, &response, rect, 18.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// Plain text that can be clicked.
 pub fn link(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
     let galley = layout(ui, text, Weight::Medium, size, color, 500.0, 1);
@@ -236,21 +242,63 @@ pub fn link(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A button that opens a menu.
-pub fn dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
-    let galley = layout(ui, text, Weight::Medium, 14.0, TEXT, 260.0, 1);
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 46.0, 36.0), Sense::click());
+/// A menu that opens from plain text: nothing around it until the pointer comes. The text starts at the left edge.
+pub fn text_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
+    dropdown(ui, text, Weight::Medium, 14.0, DIM, contents);
+}
+
+/// The same as the title of what follows.
+pub fn title_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
+    dropdown(ui, text, Weight::Semibold, 20.0, TEXT, contents);
+}
+
+fn dropdown(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, contents: impl FnOnce(&mut Ui)) {
+    let galley = layout(ui, text, weight, size, color, 320.0, 1);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + size * 1.3, size * 2.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, text));
-    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
-    ui.painter().rect_filled(rect, 9.0, white(0.09 + hover * 0.07));
-    ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
-    ui.painter().text(rect.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, icon::CARET_DOWN, Weight::Line.font(13.0), DIM);
-    focus_ring(ui, &response, rect, 9.0);
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
+    let around = rect.expand2(vec2(9.0, 0.0));
+    ui.painter().rect_filled(around, 7.0, white(0.10 * hover));
+    let color = color.lerp_to_gamma(TEXT, hover);
+    ui.painter().galley_with_override_text_color(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+    ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, icon::CARET_DOWN, Weight::Line.font(size * 0.86), color);
+    focus_ring(ui, &response, around, 7.0);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
     egui::Popup::menu(&response).gap(6.0).show(|ui| {
         ui.set_width(rect.width().max(230.0));
         ui.spacing_mut().item_spacing.y = 2.0;
         egui::ScrollArea::vertical().max_height(380.0).show(ui, contents);
     });
+}
+
+/// A track in a menu: its name, and below it what it is made of.
+pub fn track_choice(ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bool {
+    let room = (ui.available_width() - 50.0).max(120.0);
+    let name_line = layout(ui, name, Weight::Medium, 14.0, TEXT, room, 1);
+    let detail = layout(ui, detail, Weight::Regular, 12.0, DIM, room, 1);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 7.0, white(0.10));
+    }
+    if selected {
+        ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, icon::CHECK, Weight::Line.font(15.0), TEXT);
+    }
+    ui.painter().galley(pos2(rect.left() + 38.0, rect.top() + 4.0), name_line, TEXT);
+    ui.painter().galley(pos2(rect.left() + 38.0, rect.top() + 24.0), detail, DIM);
+    let clicked = response.clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// How far, and how much is left.
+pub fn progress_line(ui: &Ui, item: &Item, corner: Pos2) {
+    let Some(progress) = item.progress() else { return };
+    progress_bar(ui.painter(), Rect::from_min_size(corner + vec2(0.0, 8.0), vec2(124.0, 3.0)), progress);
+    let left = layout(ui, &format!("{} left", duration(item.runtime_ms() - item.resume_ms())), Weight::Regular, 13.5, DIM, 200.0, 1);
+    ui.painter().galley(corner + vec2(138.0, 9.5 - left.size().y / 2.0), left, DIM);
 }
 
 /// A line in a menu, with a tick when it is the current choice.
@@ -317,10 +365,13 @@ impl CardShape {
     }
 }
 
-pub const CARD_TEXT: f32 = 50.0;
+/// Below the picture: one line of name and one of details, two of name under a narrow poster.
+fn card_text(shape: CardShape) -> f32 {
+    if shape == CardShape::Poster { 68.0 } else { 50.0 }
+}
 
 pub fn card_size(shape: CardShape, width: f32) -> Vec2 {
-    vec2(width, shape.height(width) + CARD_TEXT)
+    vec2(width, shape.height(width) + card_text(shape))
 }
 
 /// One film, show or episode. With `plays`, a click starts it instead of opening its page.
@@ -354,25 +405,32 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32,
     }
     if item.user_data.played {
         badge(ui, rect, icon::CHECK);
-    } else if let Some(count) = item.user_data.unplayed_item_count.filter(|c| *c > 0 && item.is("Series")) {
-        badge(ui, rect, &count.to_string());
     }
     if plays && lift > 0.0 {
         ui.painter().circle_filled(rect.center(), 26.0, black(0.55 * lift));
         ui.painter().text(rect.center() + vec2(1.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, Weight::Icon.font(24.0), white(lift));
     }
 
-    let title = layout(ui, item.headline(), Weight::Medium, 14.0, TEXT, width, 1);
+    let title = layout(ui, item.headline(), Weight::Medium, 14.0, TEXT, width, if shape == CardShape::Poster { 2 } else { 1 });
+    let below = rest.bottom() + 9.0 + title.size().y - 1.0;
     ui.painter().galley(pos2(space.left(), rest.bottom() + 9.0), title, TEXT);
     let line = match item.progress() {
         Some(_) if plays && item.runtime_ms() > 0 => {
             let left = format!("{} left", duration(item.runtime_ms() - item.resume_ms()));
             item.episode_code().map_or(left.clone(), |code| format!("{code}, {left}"))
         }
-        _ => item.subtitle(),
+        _ => match item.user_data.unplayed_item_count.filter(|c| *c > 0 && item.is("Series") && !item.user_data.played) {
+            Some(count) => format!("{}, {count} new", item.subtitle()),
+            None => item.subtitle(),
+        },
+    };
+    let line = match &item.note {
+        Some(note) if line.is_empty() => note.clone(),
+        Some(note) => format!("{line}, {note}"),
+        None => line,
     };
     let line = layout(ui, &line, Weight::Regular, 13.0, DIM, width, 1);
-    ui.painter().galley(pos2(space.left(), rest.bottom() + 28.0), line, DIM);
+    ui.painter().galley(pos2(space.left(), below), line, DIM);
 
     if response.clicked() {
         cx.actions.push(if plays { Action::Play(item.clone(), None) } else { Action::Open(item.clone()) });
@@ -413,7 +471,7 @@ pub fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
         cx.set_played(&item.id, !played);
     }
     let favorite = item.user_data.is_favorite;
-    if menu_line(ui, if favorite { icon::MINUS } else { icon::PLUS }, if favorite { "Remove from My List" } else { "Add to My List" }) {
+    if menu_line(ui, icon::BOOKMARK_SIMPLE, if favorite { "Remove from My List" } else { "Add to My List" }) {
         cx.set_favorite(&item.id, !favorite);
     }
 }
@@ -444,6 +502,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shape:
         return;
     }
     section_title(ui, title);
+    ui.add_space(4.0);
     let width = card_width(shape, ui.available_width());
     let count = items.map_or(8, |i| i.len());
     strip(ui, title, count, card_size(shape, width), |ui, i| match items {
@@ -454,7 +513,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shape:
             ui.painter().rect_filled(rect, CARD_RADIUS, SURFACE.gamma_multiply(0.6));
         }
     });
-    ui.add_space(20.0);
+    ui.add_space(if shape == CardShape::Poster { 6.0 } else { 20.0 });
 }
 
 /// Things next to each other, across the whole page, with arrows to page through them.
@@ -500,7 +559,7 @@ pub fn strip(ui: &mut Ui, id: &str, count: usize, size: Vec2, mut add: impl FnMu
             continue;
         }
         let x = if forward { area.right() - side / 2.0 - 4.0 } else { area.left() + side / 2.0 + 4.0 };
-        let center = pos2(x.clamp(area.left() + 26.0, area.right() - 26.0), area.top() + 8.0 + (size.y - CARD_TEXT) / 2.0);
+        let center = pos2(x.clamp(area.left() + 26.0, area.right() - 26.0), area.top() + 8.0 + (size.y - 56.0) / 2.0);
         let rect = Rect::from_center_size(center, Vec2::splat(44.0));
         let arrow = ui.interact(rect, id.with(("arrow", forward)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let fill = if arrow.hovered() { Color32::WHITE } else { Color32::from_rgb(58, 58, 61) };
@@ -545,16 +604,14 @@ pub fn trouble(ui: &mut Ui, cx: &mut Cx, error: &ApiError) -> bool {
     if *error == ApiError::SignedOut {
         cx.actions.push(Action::SignedOut);
     }
-    message(ui, icon::WIFI_SLASH, "That did not load", &error.to_string(), Some("Try again"))
+    message(ui, "That did not load", &error.to_string(), Some("Try again"))
 }
 
-pub fn message(ui: &mut Ui, glyph: &str, title: &str, text: &str, button: Option<&str>) -> bool {
+pub fn message(ui: &mut Ui, title: &str, text: &str, button: Option<&str>) -> bool {
     let mut clicked = false;
-    ui.add_space((ui.ctx().content_rect().height() * 0.2).max(40.0));
+    ui.add_space((ui.ctx().content_rect().height() * 0.32).max(40.0));
     ui.vertical_centered(|ui| {
         ui.set_max_width(460.0);
-        ui.label(egui::RichText::new(glyph).font(Weight::Line.font(44.0)).color(FAINT));
-        ui.add_space(6.0);
         ui.label(egui::RichText::new(title).font(Weight::Semibold.font(22.0)));
         ui.add_space(4.0);
         ui.label(egui::RichText::new(text).size(15.0).color(DIM));
@@ -581,6 +638,9 @@ mod tests {
         assert_eq!(clock(65_000), "1:05");
         assert_eq!(clock(3_723_000), "1:02:03");
         assert_eq!(clock(-5), "0:00");
+        assert_eq!(date("2019-03-12T00:00:00.0000000Z").as_deref(), Some("12 Mar 2019"));
+        assert_eq!(date("2019-13-12"), None);
+        assert_eq!(date("soon"), None);
         assert_eq!(duration(5_400_000), "1 h 30 min");
         assert_eq!(duration(7_200_000), "2 h");
         assert_eq!(duration(10_000), "1 min");

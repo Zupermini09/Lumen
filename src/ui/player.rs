@@ -15,12 +15,15 @@ use super::widgets::*;
 use super::{Cx, loader::Loader, soon, window_drag};
 use crate::config::{Settings, SkipMode};
 use crate::jellyfin::playback::Reporter;
-use crate::jellyfin::{Item, TICKS_PER_MS};
+use crate::jellyfin::{Item, TICKS_PER_MS, Track};
 use crate::player::render;
-use crate::session::{Failure, Session};
+use crate::session::{Failure, Session, same_language};
 
 const HIDE_AFTER: Duration = Duration::from_millis(2600);
 const COUNTDOWN: f32 = 10.0;
+const PANEL: Color32 = Color32::from_rgb(26, 26, 28);
+/// A line in the list of episodes.
+const EPISODE: f32 = 68.0;
 
 #[allow(clippy::large_enum_variant)]
 pub enum Exit {
@@ -33,6 +36,7 @@ enum Panel {
     Tracks,
     Options,
     Chapters,
+    Episodes,
 }
 
 pub struct PlayerPage {
@@ -54,6 +58,10 @@ pub struct PlayerPage {
     awake: Option<keepawake::KeepAwake>,
     fullscreen: bool,
     details: bool,
+    /// For the list of episodes.
+    seasons: Loader<Vec<Item>>,
+    season: Option<String>,
+    episodes: Loader<Vec<Item>>,
     /// Scrolled, but not yet enough to change the volume.
     wheel: f32,
 }
@@ -63,7 +71,8 @@ impl PlayerPage {
         let ctx = cx.ctx.clone();
         let id = item.id.clone();
         let episode = item.clone();
-        let session = Session::new(cx.client.clone(), cx.engines.clone(), reporter, &cx.settings, item, start_ms, move || ctx.request_repaint());
+        let picks = cx.picks_for(&item);
+        let session = Session::new(cx.client.clone(), cx.engines.clone(), reporter, &cx.settings, (item, start_ms, picks), move || ctx.request_repaint());
         Self {
             session,
             settings: cx.settings.clone(),
@@ -80,6 +89,9 @@ impl PlayerPage {
             awake: None,
             fullscreen: false,
             details: false,
+            seasons: Loader::default(),
+            season: None,
+            episodes: Loader::default(),
             wheel: 0.0,
         }
     }
@@ -299,7 +311,7 @@ impl PlayerPage {
 
     fn next_subtitle(&mut self) {
         let Some(source) = self.session.source() else { return };
-        let list: Vec<(i32, String)> = source.track_names("Subtitle");
+        let list: Vec<(i32, String)> = source.tracks("Subtitle").into_iter().map(|t| (t.index, t.name)).collect();
         let at = self.session.subtitle().and_then(|c| list.iter().position(|(i, _)| *i == c));
         let next = at.map_or(0, |a| a + 1);
         let pick = list.get(next).cloned();
@@ -346,9 +358,9 @@ impl PlayerPage {
         }
 
         // Bottom, from the edge up: buttons, the time line, the title.
-        let y = area.bottom() - 26.0 - 48.0;
-        let buttons = Rect::from_min_max(pos2(area.left() + side - 10.0, y), pos2(area.right() - side + 10.0, y + 48.0));
-        let line = Rect::from_min_max(pos2(area.left() + side, y - 40.0), pos2(area.right() - side, y - 10.0));
+        let y = area.bottom() - 18.0 - 60.0;
+        let buttons = Rect::from_min_max(pos2(area.left() + side - 10.0, y), pos2(area.right() - side + 10.0, y + 60.0));
+        let line = Rect::from_min_max(pos2(area.left() + side, y - 36.0), pos2(area.right() - side, y - 6.0));
         // A click that just misses a button should not pause.
         ui.interact(Rect::from_min_max(pos2(area.left(), line.top()), area.max), ui.scope_id().with("strip"), Sense::click());
         if let Some(e) = self.buttons(ui, cx, buttons) {
@@ -358,6 +370,12 @@ impl PlayerPage {
 
         let item = self.session.item.clone();
         let mut title_y = line.top() - 14.0;
+        let left_ms = self.session.length_ms() - self.session.position_ms();
+        if self.panel.is_none() && self.session.picture().is_some() && left_ms > 0 {
+            let end = chrono::Local::now() + chrono::Duration::milliseconds((left_ms as f32 / self.session.rate) as i64);
+            let galley = layout(ui, &format!("Ends at {}", end.format("%H:%M")), Weight::Regular, 14.0, white(0.75), 200.0, 1);
+            ui.painter().galley(pos2(line.right() - galley.size().x, title_y - galley.size().y), galley, TEXT);
+        }
         if item.is("Episode") {
             let galley = layout(ui, &item.subtitle(), Weight::Regular, 16.0, white(0.8), area.width() * 0.6, 1);
             title_y -= galley.size().y;
@@ -367,8 +385,10 @@ impl PlayerPage {
         let galley = layout(ui, item.headline(), Weight::Semibold, 25.0, TEXT, area.width() * 0.6, 1);
         ui.painter().galley(pos2(line.left(), title_y - galley.size().y), galley, TEXT);
 
-        if let Some(panel) = self.panel {
-            self.show_panel(ui, panel, area, y - 60.0, side);
+        if let Some(panel) = self.panel
+            && let Some(episode) = self.show_panel(ui, cx, panel, area, y - 54.0, side)
+        {
+            exit = Some(Exit::Play(episode));
         }
         exit
     }
@@ -377,14 +397,20 @@ impl PlayerPage {
         let mut exit = None;
         let step = self.settings.skip_seconds as i64;
         at(ui, rect, |ui| {
+            ui.horizontal_centered(|ui| self.volume_control(ui));
+        });
+        // In the middle, where the thumb of a remote would look for them. Play stays put with or without a next episode.
+        let transport = Rect::from_center_size(rect.center(), vec2(60.0 + 3.0 * (44.0 + 10.0) + 54.0, 60.0));
+        at(ui, transport, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (glyph, name) = if self.session.paused() { (icon::PLAY, "Play (Space)") } else { (icon::PAUSE, "Pause (Space)") };
-                if player_button(ui, glyph, 48.0, name, true).clicked() {
-                    self.pause();
-                }
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add_space(54.0);
                 if skip_button(ui, icon::ARROW_COUNTER_CLOCKWISE, step, &format!("{step} seconds back (←)")).clicked() {
                     self.step(-step);
+                }
+                let (glyph, name) = if self.session.paused() { (icon::PLAY, "Play (Space)") } else { (icon::PAUSE, "Pause (Space)") };
+                if player_button(ui, glyph, 60.0, name, true).clicked() {
+                    self.pause();
                 }
                 if skip_button(ui, icon::ARROW_CLOCKWISE, step, &format!("{step} seconds forward (→)")).clicked() {
                     self.step(step);
@@ -394,7 +420,6 @@ impl PlayerPage {
                 {
                     exit = Some(Exit::Play(next));
                 }
-                self.volume_control(ui);
             });
         });
         at(ui, rect, |ui| {
@@ -404,19 +429,24 @@ impl PlayerPage {
                 if player_button(ui, glyph, 44.0, name, false).clicked() {
                     self.set_fullscreen(ui, !self.fullscreen);
                 }
-                let mut panels = vec![(Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed"), (Panel::Tracks, icon::CHAT_TEXT, "Sound and subtitles")];
+                let mut panels = vec![(Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed"), (Panel::Tracks, icon::SUBTITLES, "Sound and subtitles")];
                 if self.full.get().is_some_and(|i| i.chapters.len() > 1) {
-                    panels.push((Panel::Chapters, icon::LIST_BULLETS, "Chapters"));
+                    panels.push((Panel::Chapters, icon::BOOKMARK_SIMPLE, "Chapters"));
+                }
+                if self.session.item.is("Episode") && self.session.item.series_id.is_some() {
+                    panels.push((Panel::Episodes, icon::STACK, "Episodes"));
                 }
                 for (panel, glyph, name) in panels {
                     let open = self.panel == Some(panel);
                     if player_button(ui, glyph, 44.0, name, open).clicked() {
                         self.panel = if open { None } else { Some(panel) };
+                        if panel == Panel::Episodes && !open {
+                            self.load_episodes(cx);
+                        }
                     }
                 }
             });
         });
-        let _ = cx;
         exit
     }
 
@@ -462,7 +492,7 @@ impl PlayerPage {
         if let Some(full) = self.full.get() {
             for chapter in full.chapters.iter().skip(1) {
                 let x = place(chapter.start_position_ticks / TICKS_PER_MS);
-                ui.painter().rect_filled(Rect::from_center_size(pos2(x, track.center().y), vec2(2.0, track.height())), 0.0, black(0.75));
+                ui.painter().rect_filled(Rect::from_center_size(pos2(x, track.center().y), vec2(2.0, track.height())), 0.0, black(0.75 * grow));
             }
         }
         ui.painter().circle_filled(pos2(head, track.center().y), 6.0 + 2.0 * grow, Color32::WHITE);
@@ -525,25 +555,47 @@ impl PlayerPage {
         }
     }
 
-    fn show_panel(&mut self, ui: &mut Ui, panel: Panel, area: Rect, bottom: f32, side: f32) {
-        let width = match panel {
-            Panel::Tracks => 660.0_f32,
-            Panel::Options => 440.0,
-            Panel::Chapters => 360.0,
+    fn load_episodes(&mut self, cx: &Cx) {
+        let item = &self.session.item;
+        let Some(series) = item.series_id.clone() else { return };
+        if self.seasons.get().is_none() && !self.seasons.loading() {
+            let id = series.clone();
+            self.seasons = cx.load(move |c| c.seasons(&id));
         }
-        .min(area.width() - side * 2.0);
-        // As high as what is in it, up to a point.
-        let lines = match (panel, self.session.source()) {
-            (Panel::Tracks, Some(source)) => (source.streams("Audio").count() + 1).max(source.streams("Subtitle").count() + 2),
-            (Panel::Chapters, _) => self.full.get().map_or(1, |i| i.chapters.len()),
-            _ => 7,
+        if self.season.is_none() {
+            self.season = item.season_id.clone();
+        }
+        if let Some(season) = self.season.clone()
+            && self.episodes.get().is_none()
+            && !self.episodes.loading()
+        {
+            self.episodes = cx.load(move |c| c.episodes(&series, &season));
+        }
+    }
+
+    /// Returns the episode to play instead.
+    fn show_panel(&mut self, ui: &mut Ui, cx: &mut Cx, panel: Panel, area: Rect, bottom: f32, side: f32) -> Option<Item> {
+        const TITLE: f32 = 60.0;
+        const TRACK: f32 = 48.0;
+        const DELAY: f32 = 44.0;
+        // As large as what is in it, up to a point.
+        let (width, content) = match (panel, self.session.source()) {
+            (Panel::Tracks, Some(source)) => {
+                let (sounds, subtitles) = (source.streams("Audio").count() as f32, source.streams("Subtitle").count() as f32);
+                (540.0_f32, (sounds * TRACK).max(subtitles * TRACK + 36.0) + DELAY)
+            }
+            (Panel::Tracks, None) => (540.0, 100.0),
+            (Panel::Chapters, _) => (330.0, self.full.get().map_or(1, |i| i.chapters.len()) as f32 * 36.0),
+            (Panel::Options, _) => (430.0, 6.0 * 36.0 + 40.0),
+            (Panel::Episodes, _) => (420.0, self.episodes.get().map_or(4, |e| e.len().max(1)) as f32 * EPISODE + 10.0),
         };
-        let height = (bottom - area.top() - 90.0).min((lines as f32 * 36.0 + 64.0).min(420.0));
+        let width = width.min(area.width() - side * 2.0);
+        let height = (bottom - area.top() - 90.0).min((content + TITLE).min(460.0));
         let rect = Rect::from_min_size(pos2(area.right() - side - width, bottom - height), vec2(width, height));
         // Catches clicks that would pause the video.
         ui.interact(rect, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 16.0, Color32::from_rgba_unmultiplied(26, 26, 28, 246));
-        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0, white(0.09)), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(rect, 14.0, PANEL);
+        ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, white(0.09)), egui::StrokeKind::Inside);
         let inside = rect.shrink2(vec2(10.0, 14.0));
         match panel {
             Panel::Chapters => {
@@ -554,48 +606,56 @@ impl PlayerPage {
                     for (i, chapter) in chapters.iter().enumerate() {
                         let start = chapter.start_position_ticks / TICKS_PER_MS;
                         let name = chapter.name.clone().unwrap_or_else(|| format!("Chapter {}", i + 1));
-                        if choice(ui, &format!("{name}   {}", clock(start)), Some(i) == current) {
+                        if choice(ui, &format!("{}   {name}", clock(start)), Some(i) == current) {
                             page.session.seek(start);
                             page.panel = None;
                         }
                     }
                 });
             }
+            Panel::Episodes => return self.episode_panel(ui, cx, inside),
             Panel::Tracks => {
-                let Some(source) = self.session.source() else { return };
-                let sounds: Vec<(i32, String)> = source.track_names("Audio");
-                let subtitles: Vec<(i32, String)> = source.track_names("Subtitle");
+                let source = self.session.source()?;
+                let (mut sounds, mut subtitles) = (source.tracks("Audio"), source.tracks("Subtitle"));
+                // The languages the viewer asked for come first.
+                let first = |tracks: &mut Vec<Track>, wanted: &Option<String>| {
+                    if let Some(wanted) = wanted {
+                        tracks.sort_by_key(|t| !t.language.as_deref().is_some_and(|l| same_language(l, wanted)));
+                    }
+                };
+                first(&mut sounds, &self.settings.audio_language);
+                first(&mut subtitles, &self.settings.subtitle_language);
                 let (left, right) = inside.split_left_right_at_fraction(0.5);
+                let split = |rect: Rect| rect.split_top_bottom_at_y(rect.bottom() - DELAY + 8.0);
+                let ((left, left_foot), (right, right_foot)) = (split(left), split(right));
                 self.column(ui, left, "Sound", |ui, page| {
-                    for (index, name) in &sounds {
-                        if choice(ui, name, page.session.audio() == Some(*index)) {
-                            page.session.pick_audio(*index);
+                    for track in &sounds {
+                        if track_choice(ui, &track.name, &track.detail, page.session.audio() == Some(track.index)) {
+                            page.session.pick_audio(track.index);
                         }
                     }
-                    let delay = page.session.audio_delay_ms;
-                    if let Some(delay) = delay_line(ui, delay) {
-                        page.session.set_audio_delay(delay);
-                    }
                 });
+                if let Some(delay) = delay_line(ui, left_foot, "Delay", self.session.audio_delay_ms) {
+                    self.session.set_audio_delay(delay);
+                }
                 self.column(ui, right, "Subtitles", |ui, page| {
                     if choice(ui, "Off", page.session.subtitle().is_none()) {
                         page.session.pick_subtitle(None);
                     }
-                    for (index, name) in &subtitles {
-                        if choice(ui, name, page.session.subtitle() == Some(*index)) {
-                            page.session.pick_subtitle(Some(*index));
+                    for track in &subtitles {
+                        if track_choice(ui, &track.name, &track.detail, page.session.subtitle() == Some(track.index)) {
+                            page.session.pick_subtitle(Some(track.index));
                         }
                     }
-                    if page.session.can_shift_subtitles()
-                        && let Some(delay) = delay_line(ui, page.session.subtitle_delay_ms)
-                    {
-                        page.session.set_subtitle_delay(delay);
-                    }
                 });
+                if self.session.can_shift_subtitles()
+                    && let Some(delay) = delay_line(ui, right_foot, "Delay", self.session.subtitle_delay_ms)
+                {
+                    self.session.set_subtitle_delay(delay);
+                }
             }
             Panel::Options => {
-                let how = self.session.how();
-                let (top, foot) = inside.split_top_bottom_at_y(inside.bottom() - 26.0);
+                let (top, foot) = inside.split_top_bottom_at_y(inside.bottom() - 42.0);
                 let (left, right) = top.split_left_right_at_fraction(0.58);
                 // Nothing is gained by asking for more than the file has.
                 let most = self.session.source().and_then(|s| s.bitrate).filter(|b| *b > 0).unwrap_or(i64::MAX);
@@ -615,10 +675,88 @@ impl PlayerPage {
                         }
                     }
                 });
-                let galley = layout(ui, &how, Weight::Regular, 12.5, FAINT, foot.width() - 24.0, 1);
-                ui.painter().galley(pos2(foot.left() + 12.0, foot.bottom() - galley.size().y), galley, FAINT);
+                for (i, text) in self.session.how().iter().enumerate() {
+                    let galley = layout(ui, text, Weight::Regular, 12.5, DIM, foot.width() - 24.0, 1);
+                    ui.painter().galley(pos2(foot.left() + 12.0, foot.top() + 6.0 + i as f32 * 18.0), galley, DIM);
+                }
             }
         }
+        None
+    }
+
+    fn episode_panel(&mut self, ui: &mut Ui, cx: &mut Cx, inside: Rect) -> Option<Item> {
+        let mut chosen = None;
+        let seasons = self.seasons.get().map(|s| s.to_vec()).unwrap_or_default();
+        let name = seasons.iter().find(|s| Some(&s.id) == self.season.as_ref()).map_or("Episodes".to_owned(), |s| s.name.clone());
+        let (head, list) = inside.split_top_bottom_at_y(inside.top() + 34.0);
+        at(ui, head.shrink2(vec2(12.0, 0.0)), |ui| {
+            if seasons.len() < 2 {
+                label(ui, &name, Weight::Semibold, 14.0, DIM, 1);
+                return;
+            }
+            text_dropdown(ui, &name, |ui| {
+                for season in &seasons {
+                    if choice(ui, &season.name, Some(&season.id) == self.season.as_ref()) {
+                        chosen = Some(season.id.clone());
+                    }
+                }
+            });
+        });
+        if let Some(season) = chosen {
+            self.season = Some(season);
+            self.episodes = Loader::default();
+            self.load_episodes(cx);
+        }
+        let Some(episodes) = self.episodes.get().map(|e| e.to_vec()) else {
+            spinner(ui, list.center(), 12.0);
+            return None;
+        };
+        let current = self.session.item.id.clone();
+        let mut play = None;
+        let season = self.season.clone();
+        at(ui, list, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let output = egui::ScrollArea::vertical().id_salt(("episodes", &season)).auto_shrink(false).show(ui, |ui| {
+                for episode in &episodes {
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), EPISODE), Sense::click());
+                    let here = episode.id == current;
+                    // Opens at the one that is playing.
+                    let seen = response.id.with("seen");
+                    if here && !ui.data(|d| d.get_temp::<bool>(seen).unwrap_or(false)) {
+                        ui.data_mut(|d| d.insert_temp(seen, true));
+                        ui.scroll_to_rect_animation(rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                    }
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, here, episode.subtitle()));
+                    if response.hovered() {
+                        ui.painter().rect_filled(rect, 7.0, white(0.10));
+                    }
+                    let still = Rect::from_min_size(rect.min + vec2(12.0, 7.0), vec2(96.0, 54.0));
+                    ui.painter().rect_filled(still, 5.0, SURFACE_HIGH);
+                    picture(ui, cx, episode.wide().as_ref(), still, 5.0, 0.4, if episode.user_data.played && !here { 0.55 } else { 1.0 });
+                    if let Some(progress) = episode.progress().filter(|_| !here) {
+                        progress_bar(ui.painter(), Rect::from_min_size(pos2(still.left() + 6.0, still.bottom() - 8.0), vec2(84.0, 3.0)), progress);
+                    }
+                    if here {
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left() + 3.0, still.top()), vec2(3.0, 54.0)), 1.5, GLOW);
+                    }
+                    let x = still.right() + 14.0;
+                    let number = episode.index_number.map(|n| format!("{n}.  ")).unwrap_or_default();
+                    let title = layout(ui, &format!("{number}{}", episode.name), Weight::Medium, 14.0, TEXT, rect.right() - x - 10.0, 1);
+                    ui.painter().galley(pos2(x, rect.top() + 14.0), title, TEXT);
+                    let below = if here { "Playing".to_owned() } else { duration(episode.runtime_ms()) };
+                    let below = layout(ui, &below, Weight::Regular, 12.5, DIM, 200.0, 1);
+                    ui.painter().galley(pos2(x, rect.top() + 35.0), below, DIM);
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !here {
+                        play = Some(episode.clone());
+                    }
+                }
+            });
+            fade_out(ui, &output, list);
+        });
+        play
     }
 
     fn column(&mut self, ui: &mut Ui, rect: Rect, title: &str, add: impl FnOnce(&mut Ui, &mut Self)) {
@@ -629,7 +767,8 @@ impl PlayerPage {
                 label(ui, title, Weight::Semibold, 14.0, DIM, 1);
             });
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| add(ui, self));
+            let output = egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| add(ui, self));
+            fade_out(ui, &output, rect);
         });
     }
 
@@ -814,26 +953,35 @@ fn skip_button(ui: &mut Ui, glyph: &str, seconds: i64, name: &str) -> egui::Resp
     response
 }
 
+/// Shows that a list goes on below its edge.
+fn fade_out<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, rect: Rect) {
+    let rest = output.content_size.y - output.inner_rect.height() - output.state.clamped_offset().y;
+    let strength = (rest / 40.0).clamp(0.0, 1.0);
+    let edge = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), pos2(rect.right() - 8.0, rect.bottom()));
+    gradient(ui.painter(), edge, PANEL.gamma_multiply(0.0), PANEL.gamma_multiply(strength), false);
+}
+
 /// Shift sound or subtitles a little. Returns the new delay.
-fn delay_line(ui: &mut Ui, delay: i64) -> Option<i64> {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let mut changed = None;
-        if icon_button(ui, icon::MINUS, 30.0, "Earlier", true, false).clicked() {
-            changed = Some(delay - 100);
-        }
-        let text = if delay == 0 { "In sync".to_owned() } else { format!("{:+.1} s", delay as f32 / 1000.0) };
-        let galley = layout(ui, &text, Weight::Regular, 13.5, DIM, 80.0, 1);
-        let (rect, _) = ui.allocate_exact_size(vec2(68.0, 30.0), Sense::hover());
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DIM);
-        if icon_button(ui, icon::PLUS, 30.0, "Later", true, false).clicked() {
-            changed = Some(delay + 100);
-        }
-        changed
-    })
-    .inner
+fn delay_line(ui: &mut Ui, rect: Rect, name: &str, delay: i64) -> Option<i64> {
+    let mut changed = None;
+    at(ui, rect.shrink2(vec2(12.0, 0.0)), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let galley = layout(ui, name, Weight::Regular, 13.5, DIM, 80.0, 1);
+            let (space, _) = ui.allocate_exact_size(vec2(galley.size().x + 10.0, 28.0), Sense::hover());
+            ui.painter().galley(pos2(space.left(), space.center().y - galley.size().y / 2.0), galley, DIM);
+            if icon_button(ui, icon::MINUS, 28.0, "Earlier", false, false).clicked() {
+                changed = Some(delay - 100);
+            }
+            let galley = layout(ui, &format!("{delay} ms"), Weight::Regular, 13.5, if delay == 0 { DIM } else { TEXT }, 80.0, 1);
+            let (space, _) = ui.allocate_exact_size(vec2(68.0, 28.0), Sense::hover());
+            ui.painter().galley(space.center() - galley.size() / 2.0, galley, DIM);
+            if icon_button(ui, icon::PLUS, 28.0, "Later", false, false).clicked() {
+                changed = Some(delay + 100);
+            }
+        });
+    });
+    changed
 }
 
 /// "16:9" or "2.35:1" as a number.

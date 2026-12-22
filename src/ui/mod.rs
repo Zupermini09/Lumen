@@ -3,7 +3,6 @@
 mod details;
 mod home;
 mod images;
-mod lamp;
 mod library;
 mod loader;
 mod player;
@@ -13,6 +12,7 @@ mod signin;
 mod theme;
 mod widgets;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ use crate::jellyfin::{ApiError, AuthResult, Client, Item, User};
 use crate::player::Engines;
 use crate::player::render::VideoRenderer;
 use crate::probe::Screenshot;
+use crate::session::Picks;
 use images::Images;
 use loader::Loader;
 use player::{Exit, PlayerPage};
@@ -56,9 +57,15 @@ pub struct Cx {
     /// Goes up whenever something was watched, rated or listed, so that pages know they are out of date.
     pub changes: Arc<AtomicU64>,
     pub libraries: Vec<Item>,
+    /// Version, sound and subtitles chosen before pressing Play, by item.
+    pub picks: HashMap<String, Picks>,
 }
 
 impl Cx {
+    pub fn picks_for(&self, item: &Item) -> Picks {
+        self.picks.get(&item.id).cloned().unwrap_or_default()
+    }
+
     pub fn load<T: Send + 'static>(&self, fetch: impl FnOnce(&Client) -> Result<T, ApiError> + Send + 'static) -> Loader<T> {
         let client = self.client.clone();
         Loader::start(&self.ctx, move || fetch(&client))
@@ -147,7 +154,6 @@ impl App {
             log::info!("graphics: {} ({:?})", state.adapter.get_info().name, state.adapter.get_info().backend);
             let mut renderer = state.renderer.write();
             renderer.callback_resources.insert(VideoRenderer::new(&state.device, state.target_format));
-            renderer.callback_resources.insert(lamp::LampRenderer::new(&state.device, state.target_format));
         }
         let settings = Settings::load();
         let ctx = &cc.egui_ctx;
@@ -267,6 +273,7 @@ impl Main {
             engines: Arc::new(Engines::default()),
             actions: Vec::new(),
             libraries: Vec::new(),
+            picks: HashMap::new(),
             client,
             settings,
             changes,
@@ -375,7 +382,7 @@ impl Main {
 
     fn open(&mut self, item: Item) {
         let page: Box<dyn Page> = match item.kind.as_str() {
-            "CollectionFolder" | "UserView" | "Folder" | "BoxSet" | "MusicAlbum" | "Playlist" | "MusicArtist" | "PlaylistsFolder" => {
+            "CollectionFolder" | "UserView" | "Genre" | "Folder" | "BoxSet" | "MusicAlbum" | "Playlist" | "MusicArtist" | "PlaylistsFolder" => {
                 Box::new(library::Library::new(&mut self.cx, item))
             }
             "Audio" => return self.play(item, None),
@@ -388,7 +395,7 @@ impl Main {
         let page: Box<dyn Page> = match &tab {
             Tab::Home => Box::new(home::Home::new(&mut self.cx)),
             Tab::MyList => Box::new(library::MyList::new(&mut self.cx)),
-            Tab::Search => Box::new(search::Search::new()),
+            Tab::Search => Box::new(search::Search::new(&mut self.cx)),
             Tab::Settings => Box::new(settings::SettingsPage::new(&mut self.cx)),
             Tab::Library(id) => match self.cx.libraries.iter().find(|l| l.id == *id).cloned() {
                 Some(library) => Box::new(library::Library::new(&mut self.cx, library)),
@@ -460,7 +467,9 @@ impl Main {
         let bar = Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT));
         let scroll = self.stack.last().map_or(0.0, |o| o.scroll);
         let solid = (scroll / 90.0).clamp(0.0, 1.0);
-        ui.painter().rect_filled(bar, 0.0, BACKGROUND.gamma_multiply(0.94 * solid));
+        ui.painter().rect_filled(bar, 0.0, BACKGROUND.gamma_multiply(solid));
+        let below = Rect::from_min_size(bar.left_bottom(), vec2(bar.width(), 20.0));
+        gradient(ui.painter(), below, BACKGROUND.gamma_multiply(solid), BACKGROUND.gamma_multiply(0.0), false);
         window_drag(ui, bar);
 
         let mut select = None;
@@ -469,19 +478,11 @@ impl Main {
         at(ui, Rect::from_min_max(pos2(bar.left() + left, bar.top()), pos2(bar.right() - side, bar.bottom())), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let wordmark = layout(ui, "Lumen", Weight::Bold, 21.0, TEXT, 120.0, 1);
-                // The way back takes the place of the name, so that the tabs stay where they are.
-                let (rect, response) = ui.allocate_exact_size(vec2(wordmark.size().x, 36.0), Sense::click());
-                if self.stack.len() > 1 {
-                    let place = Rect::from_min_size(rect.min, Vec2::splat(36.0));
-                    if at(ui, place, |ui| icon_button(ui, icon::CARET_LEFT, 36.0, "Back", true, false)).clicked() || response.clicked() {
-                        self.cx.actions.push(Action::Back);
-                    }
-                } else {
-                    ui.painter().galley(pos2(rect.left(), rect.center().y - wordmark.size().y / 2.0), wordmark, TEXT);
-                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        select = Some(Tab::Home);
-                    }
+                let (rect, response) = ui.allocate_exact_size(vec2(wordmark_width(), 36.0), Sense::click());
+                wordmark(ui, rect.left_center());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Lumen"));
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    select = Some(Tab::Home);
                 }
                 ui.add_space(24.0);
 
@@ -554,6 +555,13 @@ impl Main {
                 }
             });
         });
+        // The way back, in the margin of the page, where nothing gets under it.
+        if self.stack.len() > 1 {
+            let place = Rect::from_min_size(pos2(bar.left() + side / 2.0 - 18.0, bar.bottom() + 8.0), Vec2::splat(36.0));
+            if at(ui, place, back_button).clicked() {
+                self.cx.actions.push(Action::Back);
+            }
+        }
         if let Some(tab) = select {
             self.select(tab);
         }
@@ -616,4 +624,35 @@ pub fn run() -> eframe::Result {
 /// Ask for another frame soon, for things that change with time.
 pub fn soon(ui: &Ui, ms: u64) {
     ui.ctx().request_repaint_after(Duration::from_millis(ms));
+}
+
+/// A picture that is part of the app, scaled once to exactly the size it is shown at.
+pub fn art(ui: &Ui, name: &'static str, bytes: &'static [u8], corner: egui::Pos2, size: Vec2) {
+    let pixels = size * ui.ctx().pixels_per_point();
+    let (w, h) = ((pixels.x.round() as u32).max(1), (pixels.y.round() as u32).max(1));
+    let id = egui::Id::unique(("art", name, w));
+    let known: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(id));
+    let texture = known.or_else(|| {
+        let full = image::load_from_memory(bytes).ok()?.into_rgba8();
+        let fitted = image::imageops::resize(&full, w, h, image::imageops::FilterType::Lanczos3);
+        let picture = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &fitted);
+        let texture = ui.ctx().load_texture(name, picture, egui::TextureOptions::LINEAR);
+        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    if let Some(texture) = texture {
+        ui.painter().image(texture.id(), Rect::from_min_size(corner, size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+const WORDMARK: Vec2 = vec2(66.0, 20.0);
+
+pub fn wordmark_width() -> f32 {
+    WORDMARK.x
+}
+
+/// The name of the app, drawn for it.
+pub fn wordmark(ui: &Ui, left_center: egui::Pos2) {
+    // The letters without ascender carry the line, so they sit in the middle and not the whole word.
+    art(ui, "wordmark", include_bytes!("../../assets/icon/wordmark.png"), left_center - vec2(1.2, WORDMARK.y / 2.0 + 1.0), WORDMARK);
 }

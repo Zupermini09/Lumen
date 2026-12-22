@@ -167,11 +167,12 @@ enum Stage {
     Failed(Failure),
 }
 
-/// Which streams the viewer picked during playback; None: go by the settings.
-#[derive(Clone, Copy, Debug, Default)]
-struct Picks {
-    audio: Option<i32>,
-    subtitle: Option<Option<i32>>,
+/// Which version and tracks the viewer picked, before or during playback; None: go by the settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picks {
+    pub source: Option<String>,
+    pub audio: Option<i32>,
+    pub subtitle: Option<Option<i32>>,
 }
 
 pub struct Session {
@@ -212,7 +213,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(client: Client, engines: Arc<Engines>, reporter: Arc<Reporter>, settings: &Settings, item: Item, start_ms: i64, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(client: Client, engines: Arc<Engines>, reporter: Arc<Reporter>, settings: &Settings, (item, start_ms, picks): (Item, i64, Picks), wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (send, segments_loading) = channel();
         let (segment_client, id) = (client.clone(), item.id.clone());
         std::thread::spawn(move || send.send(segment_client.segments(&id)));
@@ -227,7 +228,7 @@ impl Session {
             stage: Stage::Finished,
             history: Vec::new(),
             remaining: Vec::new(),
-            picks: Picks::default(),
+            picks,
             max_bitrate: settings.max_bitrate,
             position_ms: start_ms,
             seek_target: None,
@@ -263,9 +264,9 @@ impl Session {
         let (send, receive) = channel();
         let (client, engines, settings, wake) = (self.client.clone(), self.engines.clone(), self.settings.clone(), self.wake.clone());
         let (mut remaining, mut history) = (std::mem::take(&mut self.remaining), std::mem::take(&mut self.history));
-        let request = PlanRequest { item_id: self.item.id.clone(), audio_only: self.item.is_audio(), max_bitrate: self.max_bitrate, ..Default::default() };
+        let request = PlanRequest { item_id: self.item.id.clone(), audio_only: self.item.is_audio(), max_bitrate: self.max_bitrate, source_id: self.picks.source.clone(), ..Default::default() };
         let open = OpenRequest { start_ms: self.position_ms, volume: self.volume, muted: self.muted, rate: self.rate, ..Default::default() };
-        let picks = self.picks;
+        let picks = self.picks.clone();
         self.stage = Stage::Working(receive);
         std::thread::spawn(move || {
             let outcome = work(&client, &engines, &settings, &wake, request, open, picks, &mut remaining, &mut history);
@@ -716,13 +717,21 @@ impl Session {
         }
     }
 
-    /// "VLC", or "mpv · converted by the server".
-    pub fn how(&self) -> String {
-        match &self.stage {
-            Stage::Running(run) if run.opened.plan.converted => format!("{} · converted by the server", run.opened.step.engine.name()),
-            Stage::Running(run) => format!("{} · original quality", run.opened.step.engine.name()),
-            _ => String::new(),
-        }
+    /// What is on screen, "4K HEVC · Dolby Vision · 62 Mbit/s", and how it gets there, "DTS-HD MA 5.1 · Original file · VLC".
+    pub fn how(&self) -> [String; 2] {
+        let Stage::Running(run) = &self.stage else { return Default::default() };
+        let source = &run.opened.plan.source;
+        let video = source.video();
+        let picture = [
+            video.map(|v| format!("{} {}", v.resolution().unwrap_or_default(), v.codec.as_deref().unwrap_or_default().to_uppercase()).trim().to_owned()),
+            video.and_then(|v| v.dynamic_range()).map(str::to_owned),
+            source.bitrate.filter(|b| *b > 0).map(|b| format!("{:.0} Mbit/s", (b as f64 / 1e6).max(1.0))),
+        ];
+        let sound = source.streams("Audio").find(|s| Some(s.index) == self.audio()).map(|s| s.format());
+        let way = if run.opened.plan.converted { "Converted by the server" } else { "Original file" };
+        let way = [sound, Some(way.to_owned()), Some(run.opened.step.engine.name().to_owned())];
+        let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        [join(picture), join(way)]
     }
 
     pub fn segment(&self) -> Option<&Segment> {
@@ -883,7 +892,7 @@ pub fn same_language(a: &str, b: &str) -> bool {
 }
 
 /// The sound and subtitles to start with.
-fn choose_tracks(source: &MediaSource, settings: &Settings) -> (Option<i32>, Option<i32>) {
+pub fn choose_tracks(source: &MediaSource, settings: &Settings) -> (Option<i32>, Option<i32>) {
     let speaks = |s: &Stream, language: &str| s.language.as_deref().is_some_and(|l| same_language(l, language));
     let audio = settings
         .audio_language

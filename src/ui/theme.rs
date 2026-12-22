@@ -35,6 +35,8 @@ pub enum Weight {
 impl Weight {
     pub fn font(self, size: f32) -> FontId {
         let family = match self {
+            // Drawn for large sizes: finer joints, tighter spacing.
+            Weight::Semibold if size >= 20.0 => FontFamily::Name("display".into()),
             Weight::Regular => FontFamily::Proportional,
             Weight::Medium => FontFamily::Name("medium".into()),
             Weight::Semibold => FontFamily::Name("semibold".into()),
@@ -69,13 +71,14 @@ pub fn install(ctx: &Context) {
     add("inter", include_bytes!("../../assets/fonts/Inter-Regular.otf"));
     add("inter-medium", include_bytes!("../../assets/fonts/Inter-Medium.otf"));
     add("inter-semibold", include_bytes!("../../assets/fonts/Inter-SemiBold.otf"));
-    add("inter-bold", include_bytes!("../../assets/fonts/Inter-Bold.otf"));
+    add("display-semibold", include_bytes!("../../assets/fonts/InterDisplay-SemiBold.ttf"));
+    add("display-bold", include_bytes!("../../assets/fonts/InterDisplay-Bold.ttf"));
     fonts.font_data.insert("phosphor-fill".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Fill.font_bytes())));
 
     fonts.font_data.insert("phosphor-line".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Regular.font_bytes())));
 
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    for (family, name) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("bold", "inter-bold"), ("line", "phosphor-line"), ("icon", "phosphor-fill")] {
+    for (family, name) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("display", "display-semibold"), ("bold", "display-bold"), ("line", "phosphor-line"), ("icon", "phosphor-fill")] {
         let mut list = vec![name.to_owned()];
         list.extend(fallback.iter().cloned());
         fonts.families.insert(FontFamily::Name(family.into()), list);
@@ -134,10 +137,17 @@ pub fn install(ctx: &Context) {
 pub fn layout(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
     let mut format = TextFormat::simple(weight.font(size), color);
     // Large type looks better set tight; paragraphs need air.
-    format.extra_letter_spacing = if size >= 26.0 { -size * 0.018 } else { 0.0 };
+    format.extra_letter_spacing = if size >= 26.0 { -size * 0.006 } else { 0.0 };
     format.line_height = Some(size * if size >= 26.0 { 1.12 } else { 1.45 });
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap = TextWrapping { max_width: width.max(10.0), max_rows: rows.max(1), break_anywhere: rows == 1, overflow_character: Some('…') };
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Like `layout`, with every line centred. Paint it at the middle of the column.
+pub fn layout_centered(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
+    let mut job = (*layout(ui, text, weight, size, color, width, rows).job).clone();
+    job.halign = egui::Align::Center;
     ui.fonts_mut(|f| f.layout_job(job))
 }
 

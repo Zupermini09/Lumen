@@ -124,6 +124,9 @@ pub struct Item {
     pub media_sources: Vec<MediaSource>,
     pub chapters: Vec<Chapter>,
     pub is_folder: bool,
+    /// Something worth saying under the card, set by the page that shows it.
+    #[serde(skip)]
+    pub note: Option<String>,
     /// By media source and width.
     pub trickplay: HashMap<String, HashMap<String, Trickplay>>,
 }
@@ -290,6 +293,15 @@ pub struct MediaSource {
     pub default_subtitle_stream_index: Option<i32>,
 }
 
+/// A sound or subtitle track to pick from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub index: i32,
+    pub name: String,
+    pub detail: String,
+    pub language: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Stream {
@@ -297,6 +309,8 @@ pub struct Stream {
     #[serde(rename = "Type")]
     pub kind: String,
     pub codec: Option<String>,
+    pub profile: Option<String>,
+    pub audio_spatial_format: Option<String>,
     pub language: Option<String>,
     pub title: Option<String>,
     pub display_title: Option<String>,
@@ -320,18 +334,79 @@ impl Stream {
         self.display_title.clone().or(self.title.clone()).or(self.language.clone()).unwrap_or_else(|| "Unknown".into())
     }
 
-    /// "Norwegian" or "English, 5.1" rather than "Dolby Digital - English - 5.1 - Default".
-    fn short_label(&self) -> String {
+    /// "Norwegian" or "Commentary, English" rather than "Dolby Digital - English - 5.1 - Default".
+    fn plain_name(&self) -> String {
         const NOISE: &[&str] = &[
-            "dolby digital", "dolby digital+", "dolby truehd", "truehd", "dts", "dts-hd ma", "dts-hd hra", "aac", "ac3", "eac3", "flac", "opus", "mp3", "pcm",
-            "vorbis", "subrip", "srt", "ass", "ssa", "pgssub", "dvdsub", "vobsub", "webvtt", "vtt", "mov_text", "dvbsub", "default", "external",
+            "dolby digital", "dolby digital+", "dolby digital plus", "dolby truehd", "truehd", "dts", "dts-hd ma", "dts-hd hra", "aac", "ac3", "eac3", "flac",
+            "opus", "mp3", "pcm", "vorbis", "subrip", "srt", "ass", "ssa", "pgssub", "dvdsub", "vobsub", "webvtt", "vtt", "mov_text", "dvbsub", "default", "2.0",
+            "external", "mono", "stereo", "2.1", "4.0", "5.0", "5.1", "6.1", "7.1", "dolby atmos", "dolby digital plus + dolby atmos", "dolby truehd + dolby atmos",
         ];
-        const SOUND: &[&str] = &["mono", "stereo", "2.1", "4.0", "5.0", "5.1", "6.1", "7.1", "dolby atmos"];
         let full = self.label();
-        let codec = self.codec.as_deref().unwrap_or_default();
-        let parts = full.split(" - ").map(str::trim).filter(|p| !NOISE.contains(&p.to_lowercase().as_str()) && !p.eq_ignore_ascii_case(codec));
-        let (sound, name): (Vec<&str>, Vec<&str>) = parts.partition(|p| SOUND.contains(&p.to_lowercase().as_str()));
-        if name.is_empty() { full } else { [name, sound].concat().join(", ") }
+        let same = |part: &str, field: &Option<String>| field.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(part));
+        // Some programs write a whole data sheet into the title.
+        let sheet = |part: &str| ["kbps", "kHz", "kb/s"].iter().any(|unit| part.contains(unit));
+        let noise = |part: &str| {
+            let part = part.to_lowercase();
+            // "DTS-HD MA 2.0" is as much noise as its two halves.
+            let front = part.rsplit_once(' ').filter(|(_, end)| NOISE.contains(end)).map(|(front, _)| front);
+            NOISE.contains(&part.as_str()) || front.is_some_and(|f| NOISE.contains(&f))
+        };
+        let parts = full.split(" - ").map(str::trim).filter(|p| !sheet(p) && !noise(p) && !same(p, &self.codec) && !same(p, &self.profile));
+        let name = parts.collect::<Vec<_>>().join(", ");
+        if name.is_empty() { full } else { name }
+    }
+
+    /// The format by the name on the box: "DTS-HD MA 5.1", "Dolby Digital", "SRT".
+    pub fn format(&self) -> String {
+        let codec = self.codec.as_deref().unwrap_or_default().to_lowercase();
+        let profile = self.profile.as_deref().unwrap_or_default();
+        let name = match codec.as_str() {
+            "dts" | "dca" if profile.starts_with("DTS") => profile.split(" + ").next().unwrap_or("DTS"),
+            "dts" | "dca" => "DTS",
+            "truehd" => "Dolby TrueHD",
+            "eac3" => "Dolby Digital+",
+            "ac3" => "Dolby Digital",
+            "subrip" | "srt" => "SRT",
+            "ass" | "ssa" => "ASS",
+            "pgssub" | "pgs" => "PGS",
+            "dvdsub" | "vobsub" => "VobSub",
+            "dvbsub" => "DVB",
+            "mov_text" => "Text",
+            "webvtt" | "vtt" => "WebVTT",
+            other if other.starts_with("pcm") => "PCM",
+            other => &other.to_uppercase(),
+        };
+        let mut text = name.to_owned();
+        if self.kind == "Audio" {
+            let speakers = match self.channels {
+                Some(1) => Some("mono"),
+                Some(2) => Some("stereo"),
+                Some(6) => Some("5.1"),
+                Some(7) => Some("6.1"),
+                Some(8) => Some("7.1"),
+                _ => None,
+            };
+            if let Some(speakers) = speakers {
+                text = format!("{text} {speakers}");
+            }
+            if self.audio_spatial_format.as_deref() == Some("DolbyAtmos") || profile.contains("Atmos") {
+                text += " Atmos";
+            }
+        }
+        text.trim().to_owned()
+    }
+
+    /// The format and what else sets this track apart.
+    fn detail(&self) -> String {
+        let mut parts = vec![self.format()];
+        if self.is_default {
+            parts.push("Default".into());
+        }
+        if self.is_external {
+            parts.push("Separate file".into());
+        }
+        parts.retain(|p| !p.is_empty());
+        parts.join(" · ")
     }
 
     /// "4K", "1080p" ... by width, so that wide films without black bars still count as what they are.
@@ -363,22 +438,25 @@ impl MediaSource {
         self.media_streams.iter().filter(move |s| s.kind == kind)
     }
 
-    /// Every track of a kind by the name people know it by. Two that would sound the same get their full names, or
-    /// numbers when those are the same too.
-    pub fn track_names(&self, kind: &str) -> Vec<(i32, String)> {
-        let short: Vec<String> = self.streams(kind).map(Stream::short_label).collect();
-        let full: Vec<String> = self.streams(kind).map(Stream::label).collect();
-        let once = |names: &[String], name: &String| names.iter().filter(|n| *n == name).count() == 1;
-        let name = |i: usize| {
-            if once(&short, &short[i]) {
-                short[i].clone()
-            } else if once(&full, &full[i]) {
-                full[i].clone()
-            } else {
-                format!("{} {}", short[i], short[..=i].iter().filter(|n| **n == short[i]).count())
-            }
-        };
-        self.streams(kind).enumerate().map(|(i, s)| (s.index, name(i))).collect()
+    /// Every track of a kind as people know it. Two that would look the same get numbers.
+    pub fn tracks(&self, kind: &str) -> Vec<Track> {
+        let tracks: Vec<Track> = self.streams(kind).map(|s| Track { index: s.index, name: s.plain_name(), detail: s.detail(), language: s.language.clone() }).collect();
+        let same = |a: &Track, b: &Track| a.name == b.name && a.detail == b.detail;
+        let number = |i: usize| tracks[..=i].iter().filter(|t| same(t, &tracks[i])).count();
+        let several = |i: usize| tracks.iter().filter(|t| same(t, &tracks[i])).count() > 1;
+        let name = |i: usize, t: &Track| if several(i) { format!("{} {}", t.name, number(i)) } else { t.name.clone() };
+        tracks.iter().enumerate().map(|(i, t)| Track { name: name(i, t), ..t.clone() }).collect()
+    }
+
+    /// "4K · Dolby Vision · 62 GB"
+    pub fn summary(&self) -> String {
+        let video = self.video();
+        let mut parts: Vec<String> = [video.and_then(Stream::resolution), video.and_then(Stream::dynamic_range)].into_iter().flatten().map(str::to_owned).collect();
+        if let Some(size) = self.size.filter(|s| *s > 0) {
+            let size = size as f64 / 1e9;
+            parts.push(if size < 10.0 { format!("{size:.1} GB") } else { format!("{size:.0} GB") });
+        }
+        parts.join(" · ")
     }
 
     pub fn video(&self) -> Option<&Stream> {
@@ -416,21 +494,33 @@ mod tests {
 
     #[test]
     fn tracks_have_plain_names() {
-        let stream = |index, title: &str| Stream { index, kind: "Audio".into(), display_title: Some(title.into()), ..Default::default() };
+        let stream = |index, title: &str, codec: &str| Stream {
+            index,
+            kind: "Audio".into(),
+            display_title: Some(title.into()),
+            codec: Some(codec.into()),
+            channels: Some(6),
+            ..Default::default()
+        };
         let source = MediaSource {
             media_streams: vec![
-                stream(1, "Dolby Digital - Danish - 5.1 - Default"),
-                stream(2, "Commentary - English - AAC - Stereo"),
-                stream(3, "English - DTS - 5.1"),
-                stream(4, "English - AAC - 5.1"),
-                stream(5, "SUBRIP"),
+                Stream { is_default: true, ..stream(1, "Dolby Digital - Danish - 5.1 - Default", "ac3") },
+                stream(2, "Commentary - English - DTS-HD MA 2.0", "aac"),
+                Stream { profile: Some("DTS-HD MA".into()), ..stream(3, "English - DTS-HD MA - 5.1", "dts") },
+                stream(4, "English - AAC - 5.1", "aac"),
+                stream(5, "SUBRIP", "aac"),
+                stream(6, "DTS-HD MA 5.1  48 kHz  3707 kbps  24-bit - Swedish - Default", "aac"),
             ],
             ..Default::default()
         };
-        let names: Vec<String> = source.track_names("Audio").into_iter().map(|(_, n)| n).collect();
-        assert_eq!(names, ["Danish, 5.1", "Commentary, English, Stereo", "English - DTS - 5.1", "English - AAC - 5.1", "SUBRIP"]);
-        let twice = MediaSource { media_streams: vec![stream(1, "Spanish - SUBRIP"), stream(2, "Danish - SUBRIP"), stream(3, "Spanish - SUBRIP")], ..Default::default() };
-        let names: Vec<String> = twice.track_names("Audio").into_iter().map(|(_, n)| n).collect();
+        let texts: Vec<String> = source.tracks("Audio").into_iter().map(|t| format!("{}: {}", t.name, t.detail)).collect();
+        assert_eq!(
+            texts,
+            ["Danish: Dolby Digital 5.1 · Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
+        );
+        let subtitle = |index, title: &str| Stream { index, kind: "Subtitle".into(), display_title: Some(title.into()), codec: Some("subrip".into()), ..Default::default() };
+        let twice = MediaSource { media_streams: vec![subtitle(1, "Spanish - SUBRIP"), subtitle(2, "Danish - SUBRIP"), subtitle(3, "Spanish - SUBRIP")], ..Default::default() };
+        let names: Vec<String> = twice.tracks("Subtitle").into_iter().map(|t| t.name).collect();
         assert_eq!(names, ["Spanish 1", "Danish", "Spanish 2"]);
     }
 
