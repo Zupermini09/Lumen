@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Lumen
-GenericName=Media Player
-Comment=A desktop client for Jellyfin
-Exec=lumen %U
+GenericName=Jellyfin client
+Comment=Watch films and shows from your Jellyfin server
+Exec=lumen
 Icon=lumen
 Terminal=false
-Categories=AudioVideo;Video;Audio;Player;
-Keywords=jellyfin;media;video;music;movies;tv;
-StartupWMClass=Lumen
+Categories=AudioVideo;Video;Player;
+Keywords=jellyfin;movies;films;tv;media;
+StartupWMClass=lumen

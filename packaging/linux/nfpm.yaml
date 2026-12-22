@@ -1,48 +1,32 @@
-# nfpm config for the .deb. @...@ placeholders are filled in by build-deb.sh.
+# Makes the .deb, .rpm and Arch packages. See build.sh.
 name: lumen
 arch: amd64
 platform: linux
-version: @VERSION@
+version: ${VERSION}
 section: video
-priority: optional
-maintainer: Lumen contributors <noreply@github.com>
-description: |
-  A fast, native desktop client for Jellyfin.
-  Plays video and music with VLC (libvlc) and uses little memory.
+maintainer: Lumen <https://github.com/Zupermini09/Lumen>
+description: A native Jellyfin client that plays with VLC, and with mpv when VLC does not work
 homepage: https://github.com/Zupermini09/Lumen
 license: GPL-3.0-only
-
-depends:
-  # Playback: VLC's library, its base plugins (codecs, demuxers, audio) and video outputs (X11/OpenGL).
-  - libvlc5
-  - vlc-plugin-base
-  - vlc-plugin-video-output
-  # .NET runtime (bundled) needs ICU; the package name carries the ICU version, which differs per release.
-  - libicu78 | libicu77 | libicu76 | libicu74 | libicu72 | libicu71 | libicu70
-  # Avalonia UI on X11
-  - libx11-6
-  - libice6
-  - libsm6
-  - libfontconfig1
-
-recommends:
-  # Lets Lumen keep the access token in the desktop keyring (GNOME Keyring / KWallet) instead of a private file.
-  - libsecret-tools
-
 contents:
-  - src: @PUBLISH_DIR@
-    dst: /opt/lumen
-    type: tree
-  - src: /opt/lumen/Lumen
+  - src: target/release/lumen
     dst: /usr/bin/lumen
-    type: symlink
-  - src: ./packaging/linux/lumen.desktop
+    file_info: { mode: 0755 }
+  - src: packaging/linux/lumen.desktop
     dst: /usr/share/applications/lumen.desktop
-  - src: ./packaging/assets/lumen-128.png
-    dst: /usr/share/icons/hicolor/128x128/apps/lumen.png
-  - src: ./packaging/assets/lumen-256.png
+  - src: assets/icon/lumen.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/lumen.svg
+  - src: assets/icon/lumen-256.png
     dst: /usr/share/icons/hicolor/256x256/apps/lumen.png
-  - src: ./packaging/assets/lumen-512.png
-    dst: /usr/share/icons/hicolor/512x512/apps/lumen.png
-  - src: ./LICENSE
-    dst: /usr/share/doc/lumen/copyright
+  - src: LICENSE
+    dst: /usr/share/licenses/lumen/LICENSE
+overrides:
+  deb:
+    depends: [libc6, libvlc5, vlc-plugin-base, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libwayland-egl1, libegl1]
+    recommends: [libmpv2 | libmpv1, vlc-plugin-video-output, mesa-vulkan-drivers, xdg-utils]
+  rpm:
+    depends: [vlc-libs, vlc-plugins-base, vlc-plugin-ffmpeg, libxkbcommon, libxkbcommon-x11, libX11, libX11-xcb, libXcursor, libXi, libwayland-client, libwayland-egl, mesa-libEGL]
+    recommends: [mpv-libs, mesa-vulkan-drivers, xdg-utils]
+  archlinux:
+    depends: [vlc, vlc-plugins-base, vlc-plugin-ffmpeg, libxkbcommon, libxkbcommon-x11, libx11, libxcursor, libxi, wayland, libglvnd]
+    recommends: ['mpv: plays videos when VLC does not work', 'vulkan-driver: faster drawing']

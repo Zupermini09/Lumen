@@ -1,0 +1,856 @@
+//! Watching: the picture, and controls that get out of the way.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Key, OpenUrl, PointerButton, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand,
+    epaint::RectShape, pos2, vec2,
+};
+use egui_phosphor::regular as icon;
+
+use super::settings::QUALITIES;
+use super::theme::*;
+use super::widgets::*;
+use super::{Cx, loader::Loader, soon, window_drag};
+use crate::config::{Settings, SkipMode};
+use crate::jellyfin::playback::Reporter;
+use crate::jellyfin::{Item, TICKS_PER_MS};
+use crate::player::render;
+use crate::session::{Failure, Session};
+
+const HIDE_AFTER: Duration = Duration::from_millis(2600);
+const COUNTDOWN: f32 = 10.0;
+
+pub enum Exit {
+    Close,
+    Play(Item),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Tracks,
+    Options,
+    Chapters,
+}
+
+pub struct PlayerPage {
+    session: Session,
+    settings: Settings,
+    full: Loader<Item>,
+    next: Loader<Option<Item>>,
+    active: Instant,
+    pointer: Option<Pos2>,
+    panel: Option<Panel>,
+    /// Where the handle is held while dragging, 0 to 1.
+    scrub: Option<f32>,
+    /// A short sign in the middle: paused, 10 seconds back ...
+    flash: Option<(String, Instant)>,
+    /// The next episode is coming up since.
+    countdown: Option<Instant>,
+    stay: bool,
+    skipped: Option<i64>,
+    awake: Option<keepawake::KeepAwake>,
+    fullscreen: bool,
+    details: bool,
+    /// Scrolled, but not yet enough to change the volume.
+    wheel: f32,
+}
+
+impl PlayerPage {
+    pub fn new(cx: &mut Cx, reporter: Arc<Reporter>, item: Item, start_ms: i64) -> Self {
+        let ctx = cx.ctx.clone();
+        let id = item.id.clone();
+        let episode = item.clone();
+        let session = Session::new(cx.client.clone(), cx.engines.clone(), reporter, &cx.settings, item, start_ms, move || ctx.request_repaint());
+        Self {
+            session,
+            settings: cx.settings.clone(),
+            full: cx.load(move |c| c.item(&id)),
+            next: cx.load(move |c| if episode.is("Episode") { c.episode_after(&episode) } else { Ok(None) }),
+            active: Instant::now(),
+            pointer: None,
+            panel: None,
+            scrub: None,
+            flash: None,
+            countdown: None,
+            stay: false,
+            skipped: None,
+            awake: None,
+            fullscreen: false,
+            details: false,
+            wheel: 0.0,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let item = &self.session.item;
+        if item.is("Episode") { format!("{} – {}", item.headline(), item.subtitle()) } else { item.name.clone() }
+    }
+
+    pub fn volume(&self) -> u32 {
+        self.session.volume
+    }
+
+    /// Whether the next video should start in full screen too.
+    pub fn leave_fullscreen_to_next(&mut self) -> bool {
+        self.fullscreen
+    }
+
+    pub fn keep_fullscreen(&mut self, full: bool) {
+        self.fullscreen = full;
+    }
+
+    fn close(&mut self, ui: &Ui) -> Option<Exit> {
+        if self.fullscreen {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        ui.ctx().request_repaint();
+        Some(Exit::Close)
+    }
+
+    fn set_fullscreen(&mut self, ui: &Ui, full: bool) {
+        self.fullscreen = full;
+        ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(full));
+    }
+
+    fn sign(&mut self, text: impl Into<String>) {
+        self.flash = Some((text.into(), Instant::now()));
+    }
+
+    fn step(&mut self, seconds: i64) {
+        self.session.skip(seconds * 1000);
+        self.sign(if seconds < 0 { icon::REWIND } else { icon::FAST_FORWARD });
+        self.active = Instant::now();
+    }
+
+    fn pause(&mut self) {
+        self.session.toggle_pause();
+        self.sign(if self.session.paused() { icon::PAUSE } else { icon::PLAY });
+        self.active = Instant::now();
+    }
+
+    fn change_volume(&mut self, by: i32) {
+        let volume = (self.session.volume as i32 + by).clamp(0, 100) as u32;
+        self.session.set_volume(volume, false);
+        self.session.say(format!("Volume {volume}%"));
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> Option<Exit> {
+        self.session.tick();
+        self.keep_awake();
+        let area = ui.max_rect();
+        ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+
+        if let Some(failure) = self.session.failure().cloned() {
+            return self.failure(ui, &failure);
+        }
+        if let Some((sink, plan)) = self.session.picture() {
+            let shape = plan.source.video().and_then(|v| v.aspect_ratio.as_deref()).and_then(ratio);
+            let pixels = (plan.hint.width > 0).then(|| plan.hint.width as f32 / plan.hint.height.max(1) as f32);
+            let aspect = shape.or(pixels).unwrap_or(16.0 / 9.0);
+            render::paint(ui.painter(), area, sink, plan.hint, aspect);
+        }
+        if self.session.item.is_audio() || self.session.picture().is_none() {
+            // Something to look at while it opens.
+            let item = self.session.item.clone();
+            picture(ui, cx, item.backdrop().or_else(|| item.wide()).or_else(|| item.poster()).as_ref(), area, 0.0, 0.3, 0.32);
+        }
+
+        let screen = ui.interact(area, ui.scope_id().with("screen"), Sense::click());
+        if screen.clicked() {
+            if self.panel.take().is_none() {
+                self.pause();
+            }
+        }
+        if screen.double_clicked() {
+            self.set_fullscreen(ui, !self.fullscreen);
+        }
+        if let Some(exit) = self.keys(ui) {
+            return Some(exit);
+        }
+        if screen.hovered() && self.panel.is_none() {
+            self.wheel += ui.input(|i| i.smooth_scroll_delta().y);
+            if self.wheel.abs() >= 20.0 {
+                self.change_volume((self.wheel / 10.0) as i32);
+                self.wheel = 0.0;
+            }
+        }
+
+        // The controls show while the mouse moves, while paused, and while something is open.
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        if pointer != self.pointer {
+            if self.pointer.is_some() {
+                self.active = Instant::now();
+            }
+            self.pointer = pointer;
+        }
+        let over_controls = pointer.is_some_and(|p| area.contains(p) && p.y > area.bottom() - 120.0);
+        let busy = over_controls || self.panel.is_some() || self.scrub.is_some() || self.session.paused() || self.session.picture().is_none() || self.session.item.is_audio();
+        let shown = busy || self.active.elapsed() < HIDE_AFTER;
+        let alpha = ui.ctx().animate_bool_with_time(ui.scope_id().with("controls"), shown, 0.2);
+        if !shown {
+            ui.ctx().set_cursor_icon(CursorIcon::None);
+        } else if !busy {
+            soon(ui, (HIDE_AFTER.saturating_sub(self.active.elapsed()).as_millis() as u64) + 20);
+        }
+
+        self.middle(ui, area);
+        let mut exit = None;
+        if alpha > 0.0 {
+            let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt("overlay"));
+            child.multiply_opacity(alpha);
+            if !shown {
+                child.disable();
+            }
+            exit = self.controls(&mut child, cx, area);
+        }
+        if let Some(e) = self.skips(ui, cx, area, alpha) {
+            exit = Some(e);
+        }
+        if self.session.finished() && exit.is_none() {
+            exit = match self.next.get().and_then(|n| n.clone()) {
+                Some(next) if self.settings.autoplay_next && !self.stay => Some(Exit::Play(next)),
+                _ => self.close(ui),
+            };
+        }
+        // Positions and the remaining time move on even when no picture arrives.
+        if !self.session.paused() {
+            soon(ui, 250);
+        }
+        exit
+    }
+
+    fn keep_awake(&mut self) {
+        let playing = self.session.picture().is_some() && !self.session.paused();
+        if playing && self.awake.is_none() {
+            self.awake = keepawake::Builder::default().display(true).idle(true).reason("Playing a video").app_name("Lumen").app_reverse_domain("io.github.zupermini09.lumen").create().ok();
+        } else if !playing {
+            self.awake = None;
+        }
+    }
+
+    fn keys(&mut self, ui: &mut Ui) -> Option<Exit> {
+        let pressed = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let step = self.settings.skip_seconds as i64;
+        if pressed(Key::Space) || pressed(Key::K) {
+            self.pause();
+        }
+        if pressed(Key::ArrowLeft) {
+            self.step(-step);
+        }
+        if pressed(Key::ArrowRight) {
+            self.step(step);
+        }
+        if pressed(Key::J) {
+            self.step(-30);
+        }
+        if pressed(Key::L) {
+            self.step(30);
+        }
+        if pressed(Key::ArrowUp) {
+            self.change_volume(5);
+        }
+        if pressed(Key::ArrowDown) {
+            self.change_volume(-5);
+        }
+        if pressed(Key::M) {
+            let muted = !self.session.muted;
+            self.session.set_volume(self.session.volume, muted);
+            self.session.say(if muted { "Sound off" } else { "Sound on" });
+        }
+        if pressed(Key::F) || pressed(Key::F11) {
+            self.set_fullscreen(ui, !self.fullscreen);
+        }
+        if pressed(Key::S) || pressed(Key::C) {
+            self.next_subtitle();
+        }
+        for (key, by) in [(Key::G, -100), (Key::H, 100)] {
+            if pressed(key) {
+                let delay = self.session.subtitle_delay_ms + by;
+                self.session.set_subtitle_delay(delay);
+                self.session.say(format!("Subtitles {:+.1} s", delay as f32 / 1000.0));
+            }
+        }
+        for (key, by) in [(Key::OpenBracket, -0.25), (Key::CloseBracket, 0.25)] {
+            if pressed(key) {
+                let rate = (self.session.rate + by).clamp(0.5, 2.0);
+                self.session.set_rate(rate);
+                self.session.say(format!("Speed {rate}×"));
+            }
+        }
+        if pressed(Key::N)
+            && let Some(next) = self.next.get().and_then(|n| n.clone())
+        {
+            return Some(Exit::Play(next));
+        }
+        if pressed(Key::Escape) {
+            if self.panel.take().is_some() {
+            } else if self.fullscreen {
+                self.set_fullscreen(ui, false);
+            } else {
+                return self.close(ui);
+            }
+        }
+        if pressed(Key::Backspace) || ui.input(|i| i.pointer.button_clicked(PointerButton::Extra1)) {
+            return self.close(ui);
+        }
+        None
+    }
+
+    fn next_subtitle(&mut self) {
+        let Some(source) = self.session.source() else { return };
+        let list: Vec<(i32, String)> = source.track_names("Subtitle");
+        let at = self.session.subtitle().and_then(|c| list.iter().position(|(i, _)| *i == c));
+        let next = at.map_or(0, |a| a + 1);
+        let pick = list.get(next).cloned();
+        self.session.say(pick.as_ref().map_or("Subtitles off".to_owned(), |(_, name)| name.clone()));
+        self.session.pick_subtitle(pick.map(|(i, _)| i));
+    }
+
+    /// Waiting, short signs, and messages.
+    fn middle(&mut self, ui: &mut Ui, area: Rect) {
+        if self.session.waiting() {
+            spinner(ui, area.center(), 26.0);
+        } else if let Some((glyph, at)) = &self.flash {
+            let t = at.elapsed().as_secs_f32() / 0.5;
+            if t < 1.0 {
+                let fade = 1.0 - t * t;
+                ui.painter().circle_filled(area.center(), 40.0 + 10.0 * t, black(0.5 * fade));
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, glyph, Weight::Icon.font(36.0), white(fade));
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(notice) = self.session.notice() {
+            let galley = layout(ui, notice, Weight::Medium, 15.0, TEXT, area.width() - 80.0, 1);
+            let rect = Rect::from_center_size(pos2(area.center().x, area.top() + 96.0), galley.size() + vec2(32.0, 18.0));
+            ui.painter().rect_filled(rect, rect.height() / 2.0, black(0.7));
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+            soon(ui, 300);
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect) -> Option<Exit> {
+        let mut exit = None;
+        let top = Rect::from_min_size(area.min, vec2(area.width(), 130.0));
+        gradient(ui.painter(), top, black(0.7), black(0.0), false);
+        let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 300.0), area.max);
+        gradient(ui.painter(), bottom, black(0.0), black(0.92), false);
+        let side = margin(area.width()).min(48.0);
+
+        // Top: back, and what this is.
+        window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
+        let mac_inset = if cfg!(target_os = "macos") && !self.fullscreen { 34.0 } else { 0.0 };
+        let back = Rect::from_min_size(pos2(area.left() + side - 8.0, area.top() + 18.0 + mac_inset), Vec2::splat(44.0));
+        if at(ui, back, |ui| icon_button(ui, icon::ARROW_LEFT, 44.0, "Back (Esc)", false, false)).clicked() {
+            exit = self.close(ui);
+        }
+
+        // Bottom, from the edge up: buttons, the time line, the title.
+        let y = area.bottom() - 26.0 - 48.0;
+        let buttons = Rect::from_min_max(pos2(area.left() + side - 10.0, y), pos2(area.right() - side + 10.0, y + 48.0));
+        if let Some(e) = self.buttons(ui, cx, buttons) {
+            exit = Some(e);
+        }
+        let line = Rect::from_min_max(pos2(area.left() + side, y - 40.0), pos2(area.right() - side, y - 10.0));
+        self.time_line(ui, cx, line);
+
+        let item = self.session.item.clone();
+        let mut title_y = line.top() - 14.0;
+        if item.is("Episode") {
+            let galley = layout(ui, &item.subtitle(), Weight::Regular, 16.0, white(0.8), area.width() * 0.6, 1);
+            title_y -= galley.size().y;
+            ui.painter().galley(pos2(line.left(), title_y), galley, TEXT);
+            title_y -= 2.0;
+        }
+        let galley = layout(ui, item.headline(), Weight::Semibold, 25.0, TEXT, area.width() * 0.6, 1);
+        ui.painter().galley(pos2(line.left(), title_y - galley.size().y), galley, TEXT);
+
+        if let Some(panel) = self.panel {
+            self.show_panel(ui, panel, area, y - 60.0, side);
+        }
+        exit
+    }
+
+    fn buttons(&mut self, ui: &mut Ui, cx: &mut Cx, rect: Rect) -> Option<Exit> {
+        let mut exit = None;
+        let step = self.settings.skip_seconds as i64;
+        at(ui, rect, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (glyph, name) = if self.session.paused() { (icon::PLAY, "Play (Space)") } else { (icon::PAUSE, "Pause (Space)") };
+                if player_button(ui, glyph, 48.0, name, true).clicked() {
+                    self.pause();
+                }
+                if skip_button(ui, icon::ARROW_COUNTER_CLOCKWISE, step, &format!("{step} seconds back (←)")).clicked() {
+                    self.step(-step);
+                }
+                if skip_button(ui, icon::ARROW_CLOCKWISE, step, &format!("{step} seconds forward (→)")).clicked() {
+                    self.step(step);
+                }
+                if let Some(next) = self.next.get().and_then(|n| n.clone())
+                    && player_button(ui, icon::SKIP_FORWARD, 44.0, &format!("Next: {}", next.subtitle()), true).clicked()
+                {
+                    exit = Some(Exit::Play(next));
+                }
+                self.volume_control(ui);
+            });
+        });
+        at(ui, rect, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (glyph, name) = if self.fullscreen { (icon::CORNERS_IN, "Leave full screen (F)") } else { (icon::CORNERS_OUT, "Full screen (F)") };
+                if player_button(ui, glyph, 44.0, name, false).clicked() {
+                    self.set_fullscreen(ui, !self.fullscreen);
+                }
+                let mut panels = vec![(Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed"), (Panel::Tracks, icon::CHAT_TEXT, "Sound and subtitles")];
+                if self.full.get().is_some_and(|i| i.chapters.len() > 1) {
+                    panels.push((Panel::Chapters, icon::LIST_BULLETS, "Chapters"));
+                }
+                for (panel, glyph, name) in panels {
+                    let open = self.panel == Some(panel);
+                    if player_button(ui, glyph, 44.0, name, open).clicked() {
+                        self.panel = if open { None } else { Some(panel) };
+                    }
+                }
+            });
+        });
+        let _ = cx;
+        exit
+    }
+
+    fn volume_control(&mut self, ui: &mut Ui) {
+        let (volume, muted) = (self.session.volume, self.session.muted);
+        let glyph = match volume {
+            _ if muted || volume == 0 => icon::SPEAKER_SLASH,
+            1..50 => icon::SPEAKER_LOW,
+            _ => icon::SPEAKER_HIGH,
+        };
+        if player_button(ui, glyph, 44.0, "Sound (M)", true).clicked() {
+            self.session.set_volume(volume, !muted);
+        }
+        let (rect, response) = ui.allocate_exact_size(vec2(96.0, 44.0), Sense::click_and_drag());
+        let track = Rect::from_center_size(rect.center(), vec2(88.0, 4.0));
+        let level = if muted { 0.0 } else { volume as f32 / 100.0 };
+        ui.painter().rect_filled(track, 2.0, white(0.3));
+        ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(track.width() * level, 4.0)), 2.0, TEXT);
+        ui.painter().circle_filled(pos2(track.left() + track.width() * level, track.center().y), 6.0, TEXT);
+        if let Some(pos) = response.interact_pointer_pos() {
+            let level = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            self.session.set_volume((level * 100.0).round() as u32, false);
+        }
+        response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+
+    fn time_line(&mut self, ui: &mut Ui, cx: &mut Cx, rect: Rect) {
+        let length = self.session.length_ms().max(1);
+        let now = self.session.position_ms();
+        let left_text = layout(ui, &clock(self.scrub.map_or(now, |s| (s * length as f32) as i64)), Weight::Medium, 14.0, TEXT, 90.0, 1);
+        let right_text = layout(ui, &format!("-{}", clock(length - now)), Weight::Medium, 14.0, white(0.75), 90.0, 1);
+        let inset = 66.0;
+        ui.painter().galley(pos2(rect.left(), rect.center().y - left_text.size().y / 2.0), left_text, TEXT);
+        ui.painter().galley(pos2(rect.right() - right_text.size().x, rect.center().y - right_text.size().y / 2.0), right_text, TEXT);
+        let area = Rect::from_min_max(pos2(rect.left() + inset, rect.top()), pos2(rect.right() - inset - 8.0, rect.bottom()));
+        let response = ui.interact(area, ui.scope_id().with("time"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+        let grow = ui.ctx().animate_bool_with_time(response.id, response.hovered() || self.scrub.is_some(), 0.12);
+        let track = Rect::from_center_size(area.center(), vec2(area.width(), 4.0 + 3.0 * grow));
+        let place = |ms: i64| track.left() + track.width() * (ms as f32 / length as f32).clamp(0.0, 1.0);
+        ui.painter().rect_filled(track, 3.5, white(0.28));
+        let head = self.scrub.map_or(place(now), |s| track.left() + track.width() * s);
+        ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(head, track.bottom())), 3.5, GLOW);
+        if let Some(full) = self.full.get() {
+            for chapter in full.chapters.iter().skip(1) {
+                let x = place(chapter.start_position_ticks / TICKS_PER_MS);
+                ui.painter().rect_filled(Rect::from_center_size(pos2(x, track.center().y), vec2(2.0, track.height())), 0.0, black(0.75));
+            }
+        }
+        ui.painter().circle_filled(pos2(head, track.center().y), 6.0 + 2.0 * grow, Color32::WHITE);
+
+        let at = |pos: Pos2| ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        if let Some(pos) = response.interact_pointer_pos().or(response.hover_pos().filter(|_| response.clicked())) {
+            self.scrub = Some(at(pos));
+        }
+        if (response.drag_stopped() || response.clicked())
+            && let Some(target) = self.scrub.take()
+        {
+            self.session.seek((target * length as f32) as i64);
+        }
+        if let Some(pos) = response.hover_pos().or(response.interact_pointer_pos()) {
+            self.preview(ui, cx, at(pos), track, length);
+        }
+    }
+
+    /// What is at this point of the film.
+    fn preview(&mut self, ui: &mut Ui, cx: &Cx, position: f32, track: Rect, length: i64) {
+        let ms = (position * length as f32) as i64;
+        let mut text = clock(ms);
+        let mut sheet = None;
+        let source = self.session.source().and_then(|s| s.id.clone());
+        if let Some(full) = self.full.get() {
+            if let Some(chapter) = full.chapters.iter().rev().find(|c| c.start_position_ticks / TICKS_PER_MS <= ms).and_then(|c| c.name.clone()) {
+                text = format!("{text}   {chapter}");
+            }
+            let source = source.or_else(|| full.trickplay.keys().next().cloned());
+            let sizes = source.as_ref().and_then(|s| full.trickplay.get(s));
+            if let (Some(source), Some(info)) = (source, sizes.and_then(|s| s.values().min_by_key(|t| t.width.abs_diff(320)))) {
+                let per_sheet = (info.tile_width * info.tile_height).max(1) as usize;
+                let index = ((ms / info.interval.max(1)) as usize).min(info.thumbnail_count.saturating_sub(1));
+                let url = cx.client.trickplay_url(&full.id, &source, info.width, index / per_sheet);
+                sheet = Some((url, *info, index % per_sheet));
+            }
+        }
+        let x = track.left() + track.width() * position;
+        let mut y = track.top() - 14.0;
+        let galley = layout(ui, &text, Weight::Medium, 13.5, TEXT, 260.0, 1);
+        let label = galley.size() + vec2(18.0, 8.0);
+        let keep = |center: f32, width: f32| center.clamp(track.left() - 40.0 + width / 2.0, track.right() + 40.0 - width / 2.0);
+        let rect = Rect::from_min_size(pos2(keep(x, label.x) - label.x / 2.0, y - label.y), label);
+        ui.painter().rect_filled(rect, 7.0, Color32::from_rgba_unmultiplied(28, 28, 30, 235));
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+        y = rect.top() - 6.0;
+        if let Some((url, info, tile)) = sheet
+            && let Some((texture, _)) = cx.images.get(&url)
+        {
+            let size = vec2(240.0, 240.0 * info.height as f32 / info.width.max(1) as f32);
+            let rect = Rect::from_min_size(pos2(keep(x, size.x) - size.x / 2.0, y - size.y), size);
+            let (column, line) = (tile as u32 % info.tile_width, tile as u32 / info.tile_width);
+            let whole = texture.resolution_vec2();
+            let uv = Rect::from_min_size(
+                pos2(column as f32 * info.width as f32 / whole.x, line as f32 * info.height as f32 / whole.y),
+                vec2(info.width as f32 / whole.x, info.height as f32 / whole.y),
+            );
+            ui.painter().add(RectShape::filled(rect, 8.0, Color32::WHITE).with_texture(texture.id(), uv));
+            ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, white(0.25)), egui::StrokeKind::Outside);
+        }
+    }
+
+    fn show_panel(&mut self, ui: &mut Ui, panel: Panel, area: Rect, bottom: f32, side: f32) {
+        let width = match panel {
+            Panel::Tracks => 660.0_f32,
+            Panel::Options => 440.0,
+            Panel::Chapters => 360.0,
+        }
+        .min(area.width() - side * 2.0);
+        // As high as what is in it, up to a point.
+        let lines = match (panel, self.session.source()) {
+            (Panel::Tracks, Some(source)) => (source.streams("Audio").count() + 1).max(source.streams("Subtitle").count() + 2),
+            (Panel::Chapters, _) => self.full.get().map_or(1, |i| i.chapters.len()),
+            _ => 7,
+        };
+        let height = (bottom - area.top() - 90.0).min((lines as f32 * 36.0 + 64.0).min(420.0));
+        let rect = Rect::from_min_size(pos2(area.right() - side - width, bottom - height), vec2(width, height));
+        // Catches clicks that would pause the video.
+        ui.interact(rect, ui.scope_id().with("panel"), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 16.0, Color32::from_rgba_unmultiplied(26, 26, 28, 246));
+        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0, white(0.09)), egui::StrokeKind::Inside);
+        let inside = rect.shrink2(vec2(10.0, 14.0));
+        match panel {
+            Panel::Chapters => {
+                let chapters = self.full.get().map(|i| i.chapters.clone()).unwrap_or_default();
+                let now = self.session.position_ms();
+                let current = chapters.iter().rposition(|c| c.start_position_ticks / TICKS_PER_MS <= now + 500);
+                self.column(ui, inside, "Chapters", |ui, page| {
+                    for (i, chapter) in chapters.iter().enumerate() {
+                        let start = chapter.start_position_ticks / TICKS_PER_MS;
+                        let name = chapter.name.clone().unwrap_or_else(|| format!("Chapter {}", i + 1));
+                        if choice(ui, &format!("{name}   {}", clock(start)), Some(i) == current) {
+                            page.session.seek(start);
+                            page.panel = None;
+                        }
+                    }
+                });
+            }
+            Panel::Tracks => {
+                let Some(source) = self.session.source() else { return };
+                let sounds: Vec<(i32, String)> = source.track_names("Audio");
+                let subtitles: Vec<(i32, String)> = source.track_names("Subtitle");
+                let (left, right) = inside.split_left_right_at_fraction(0.5);
+                self.column(ui, left, "Sound", |ui, page| {
+                    for (index, name) in &sounds {
+                        if choice(ui, name, page.session.audio() == Some(*index)) {
+                            page.session.pick_audio(*index);
+                        }
+                    }
+                    let delay = page.session.audio_delay_ms;
+                    if let Some(delay) = delay_line(ui, delay) {
+                        page.session.set_audio_delay(delay);
+                    }
+                });
+                self.column(ui, right, "Subtitles", |ui, page| {
+                    if choice(ui, "Off", page.session.subtitle().is_none()) {
+                        page.session.pick_subtitle(None);
+                    }
+                    for (index, name) in &subtitles {
+                        if choice(ui, name, page.session.subtitle() == Some(*index)) {
+                            page.session.pick_subtitle(Some(*index));
+                        }
+                    }
+                    if page.session.subtitle().is_some()
+                        && let Some(delay) = delay_line(ui, page.session.subtitle_delay_ms)
+                    {
+                        page.session.set_subtitle_delay(delay);
+                    }
+                });
+            }
+            Panel::Options => {
+                let how = self.session.how();
+                let (top, foot) = inside.split_top_bottom_at_y(inside.bottom() - 26.0);
+                let (left, right) = top.split_left_right_at_fraction(0.58);
+                // Nothing is gained by asking for more than the file has.
+                let most = self.session.source().and_then(|s| s.bitrate).filter(|b| *b > 0).unwrap_or(i64::MAX);
+                let chosen = self.session.quality();
+                self.column(ui, left, "Quality", |ui, page| {
+                    for (value, name) in QUALITIES.iter().filter(|(v, _)| v.is_none_or(|v| v < most) || *v == chosen) {
+                        if choice(ui, name, chosen == *value) {
+                            page.session.set_quality(*value);
+                        }
+                    }
+                });
+                self.column(ui, right, "Speed", |ui, page| {
+                    for rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                        let name = if rate == 1.0 { "Normal".to_owned() } else { format!("{rate}×") };
+                        if choice(ui, &name, page.session.rate == rate) {
+                            page.session.set_rate(rate);
+                        }
+                    }
+                });
+                let galley = layout(ui, &how, Weight::Regular, 12.5, FAINT, foot.width() - 24.0, 1);
+                ui.painter().galley(pos2(foot.left() + 12.0, foot.bottom() - galley.size().y), galley, FAINT);
+            }
+        }
+    }
+
+    fn column(&mut self, ui: &mut Ui, rect: Rect, title: &str, add: impl FnOnce(&mut Ui, &mut Self)) {
+        at(ui, rect, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                label(ui, title, Weight::Semibold, 14.0, DIM, 1);
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| add(ui, self));
+        });
+    }
+
+    /// "Skip intro", and the next episode towards the end.
+    fn skips(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect, controls: f32) -> Option<Exit> {
+        if self.session.picture().is_none() || self.panel.is_some() {
+            return None;
+        }
+        let side = margin(area.width()).min(48.0);
+        let bottom = area.bottom() - 48.0 - 130.0 * controls;
+        let now = self.session.position_ms();
+        let length = self.session.length_ms();
+        let segment = self.session.segment().cloned();
+        let credits = segment.as_ref().is_some_and(|s| s.kind == "Outro");
+
+        // The next episode: during the credits, or for the last seconds when nobody knows where they start.
+        let knows_credits = self.session.segments.iter().any(|s| s.kind == "Outro");
+        let near_end = length > 0 && (credits || (!knows_credits && now > length - 25_000));
+        if near_end && !self.stay && let Some(next) = self.next.get().and_then(|n| n.clone()) {
+            let since = *self.countdown.get_or_insert_with(Instant::now);
+            let left = COUNTDOWN - since.elapsed().as_secs_f32();
+            let counting = self.settings.autoplay_next && !self.session.paused();
+            if !counting {
+                self.countdown = Some(Instant::now());
+            }
+            let skip_now = credits && self.settings.skip_credits == SkipMode::Always;
+            if counting && (left <= 0.0 || skip_now) {
+                return Some(Exit::Play(next));
+            }
+            return self.next_card(ui, cx, &next, pos2(area.right() - side, bottom), counting.then_some(left / COUNTDOWN));
+        }
+        if !near_end {
+            self.countdown = None;
+        }
+
+        let segment = segment?;
+        let (mode, text) = match segment.kind.as_str() {
+            "Intro" => (self.settings.skip_intros, "Skip intro"),
+            "Recap" => (self.settings.skip_intros, "Skip recap"),
+            "Preview" => (self.settings.skip_credits, "Skip preview"),
+            "Commercial" => (self.settings.skip_intros, "Skip ad"),
+            "Outro" => (self.settings.skip_credits, "Skip credits"),
+            _ => return None,
+        };
+        let end = segment.end_ticks / TICKS_PER_MS;
+        let skip = match mode {
+            SkipMode::Never => false,
+            // Once only: whoever goes back wants to see it.
+            SkipMode::Always => self.skipped != Some(end),
+            SkipMode::Ask => {
+                let rect = Rect::from_min_size(pos2(area.right() - side - 150.0, bottom - 44.0), vec2(150.0, 44.0));
+                at(ui, rect, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| primary_button(ui, "", text).clicked()).inner)
+            }
+        };
+        if skip {
+            self.skipped = Some(end);
+            self.session.seek(end);
+        }
+        None
+    }
+
+    fn next_card(&mut self, ui: &mut Ui, cx: &mut Cx, next: &Item, corner: Pos2, left: Option<f32>) -> Option<Exit> {
+        let size = vec2(420.0, 116.0);
+        let rect = Rect::from_min_size(corner - size, size);
+        ui.interact(rect, ui.scope_id().with("next card"), Sense::click());
+        ui.painter().rect_filled(rect, 14.0, Color32::from_rgba_unmultiplied(26, 26, 28, 244));
+        let still = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(170.0, 96.0));
+        ui.painter().rect_filled(still, 8.0, SURFACE_HIGH);
+        picture(ui, cx, next.wide().as_ref(), still, 8.0, 0.4, 1.0);
+        let x = still.right() + 16.0;
+        let title = layout(ui, "Next episode", Weight::Regular, 13.0, DIM, 200.0, 1);
+        ui.painter().galley(pos2(x, rect.top() + 12.0), title, DIM);
+        let name = layout(ui, &next.subtitle(), Weight::Semibold, 14.5, TEXT, rect.right() - x - 14.0, 1);
+        ui.painter().galley(pos2(x, rect.top() + 32.0), name, TEXT);
+        let mut exit = None;
+        at(ui, Rect::from_min_size(pos2(x, rect.top() + 64.0), vec2(210.0, 40.0)), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let (button, response) = ui.allocate_exact_size(vec2(112.0, 38.0), Sense::click());
+                ui.painter().rect_filled(button, 9.0, white(if left.is_some() { 0.35 } else { 1.0 }));
+                if let Some(left) = left {
+                    let filled = Rect::from_min_size(button.min, vec2(button.width() * (1.0 - left).clamp(0.0, 1.0), button.height()));
+                    ui.painter().with_clip_rect(filled).rect_filled(button, 9.0, Color32::WHITE);
+                    ui.ctx().request_repaint();
+                }
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, "Play now", Weight::Semibold.font(14.5), Color32::BLACK);
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    exit = Some(Exit::Play(next.clone()));
+                }
+                if link(ui, "Not now", 14.0, DIM).clicked() {
+                    self.stay = true;
+                }
+            });
+        });
+        exit
+    }
+
+    /// Nothing worked: say so in a way that helps.
+    fn failure(&mut self, ui: &mut Ui, failure: &Failure) -> Option<Exit> {
+        self.awake = None;
+        ui.painter().rect_filled(ui.max_rect(), 0.0, BACKGROUND);
+        let area = ui.max_rect();
+        window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
+        let width = 600.0_f32.min(area.width() - 60.0);
+        let mut exit = None;
+        let column = Rect::from_min_max(pos2(area.center().x - width / 2.0, area.top()), pos2(area.center().x + width / 2.0, area.bottom()));
+        at(ui, column, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let height_id = ui.scope_id().with("height");
+                let height: f32 = ui.data(|d| d.get_temp(height_id)).unwrap_or(420.0);
+                ui.add_space(((area.height() - height) * 0.42).max(70.0));
+                let top = ui.cursor().top();
+                label(ui, &failure.title, Weight::Bold, 32.0, TEXT, 3);
+                ui.add_space(12.0);
+                label(ui, &failure.message, Weight::Regular, 16.0, white(0.8), 12);
+                ui.add_space(24.0);
+                for advice in &failure.engines {
+                    egui::Frame::new().fill(SURFACE).corner_radius(12.0).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        label(ui, &advice.problem, Weight::Semibold, 15.5, TEXT, 3);
+                        ui.add_space(3.0);
+                        label(ui, &advice.advice, Weight::Regular, 14.5, DIM, 6);
+                        ui.add_space(9.0);
+                        if link(ui, &format!("Download {}", advice.engine.name()), 14.5, GLOW).clicked() {
+                            ui.ctx().open_url(OpenUrl::new_tab(advice.engine.website()));
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if primary_button(ui, icon::ARROW_CLOCKWISE, "Try again").clicked() {
+                        self.session.start_over();
+                    }
+                    if quiet_button(ui, "", "Back").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        exit = self.close(ui);
+                    }
+                });
+                ui.add_space(26.0);
+                if link(ui, if self.details { "Hide technical details" } else { "Show technical details" }, 13.5, FAINT).clicked() {
+                    self.details = !self.details;
+                }
+                if self.details {
+                    ui.add_space(10.0);
+                    label(ui, &failure.details, Weight::Regular, 13.0, DIM, 30);
+                    ui.add_space(8.0);
+                    if link(ui, "Copy", 13.5, DIM).clicked() {
+                        ui.ctx().copy_text(format!("Lumen {} on {}\n{}\n{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, failure.title, failure.details));
+                    }
+                }
+                let used = ui.cursor().top() - top;
+                ui.data_mut(|d| d.insert_temp(height_id, used));
+                ui.add_space(40.0);
+            });
+        });
+        exit
+    }
+}
+
+fn player_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.1);
+    ui.painter().circle_filled(rect.center(), size / 2.0, white(0.16 * hover));
+    let weight = if filled { Weight::Icon } else { Weight::Line };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, weight.font(size * 0.56), white(0.9 + 0.1 * hover));
+    // Keys belong to the video here, so no button keeps the focus.
+    if response.has_focus() {
+        response.surrender_focus();
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
+}
+
+/// A round arrow with the number of seconds in it.
+fn skip_button(ui: &mut Ui, glyph: &str, seconds: i64, name: &str) -> egui::Response {
+    let response = player_button(ui, "", 44.0, name, false);
+    let center = response.rect.center();
+    ui.painter().text(center, Align2::CENTER_CENTER, glyph, Weight::Line.font(31.0), TEXT);
+    ui.painter().text(center + vec2(0.0, 0.5), Align2::CENTER_CENTER, seconds, Weight::Bold.font(9.5), TEXT);
+    response
+}
+
+/// Shift sound or subtitles a little. Returns the new delay.
+fn delay_line(ui: &mut Ui, delay: i64) -> Option<i64> {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let mut changed = None;
+        if icon_button(ui, icon::MINUS, 30.0, "Earlier", true, false).clicked() {
+            changed = Some(delay - 100);
+        }
+        let text = if delay == 0 { "In sync".to_owned() } else { format!("{:+.1} s", delay as f32 / 1000.0) };
+        let galley = layout(ui, &text, Weight::Regular, 13.5, DIM, 80.0, 1);
+        let (rect, _) = ui.allocate_exact_size(vec2(68.0, 30.0), Sense::hover());
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DIM);
+        if icon_button(ui, icon::PLUS, 30.0, "Later", true, false).clicked() {
+            changed = Some(delay + 100);
+        }
+        changed
+    })
+    .inner
+}
+
+/// "16:9" or "2.35:1" as a number.
+fn ratio(text: &str) -> Option<f32> {
+    let (w, h) = text.split_once(':')?;
+    let ratio = w.trim().parse::<f32>().ok()? / h.trim().parse::<f32>().ok()?;
+    (0.2..6.0).contains(&ratio).then_some(ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_ratios() {
+        assert_eq!(ratio("4:3"), Some(4.0 / 3.0));
+        assert_eq!(ratio("2.40:1"), Some(2.4));
+        assert_eq!(ratio("0:1"), None);
+        assert_eq!(ratio("wide"), None);
+    }
+}

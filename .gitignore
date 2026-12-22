@@ -1,12 +1,5 @@
-bin/
-obj/
-artifacts/
-dist/
-*.user
-*.suo
-.vs/
-.idea/
-.vscode/
-*.swp
+/target
+/dist
+/vendor
 .DS_Store
-TestResults/
+*.log
