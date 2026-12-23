@@ -189,23 +189,26 @@ impl SignIn {
         let area = ui.max_rect();
         window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT)));
         // The dark that is left around the screen is an L.
-        let stem = (area.width() * 0.22).clamp(96.0, 360.0);
-        let foot = (area.height() * 0.23).clamp(104.0, 240.0);
+        let stem = if area.width() < 560.0 { 48.0 } else { (area.width() * 0.22).clamp(96.0, 360.0) };
+        // A low window has room for the question only.
+        let foot = if area.height() < 440.0 { 0.0 } else { (area.height() * 0.23).clamp(104.0, 240.0) };
         let screen = Rect::from_min_max(pos2(area.left() + stem, area.top()), pos2(area.right(), area.bottom() - foot));
         ui.painter().rect_filled(screen, 0.0, SCREEN);
-        let edge = (screen.width() * 0.055).clamp(32.0, 72.0);
-        let name = layout(ui, "Lumen", Weight::Bold, foot * 0.62, TEXT, screen.width(), 1);
-        // Set by the feet of the letters, not by the box around them.
-        let below = Rect::from_min_max(pos2(screen.left(), screen.bottom()), area.max);
-        ui.painter().galley(pos2(below.left() - foot * 0.02, below.center().y - name.size().y * 0.5), name, TEXT);
+        let edge = (screen.width() * 0.055).clamp(18.0, 72.0);
+        if foot > 0.0 {
+            let name = layout(ui, "Lumen", Weight::Bold, foot * 0.62, TEXT, screen.width(), 1);
+            // Set by the feet of the letters, not by the box around them.
+            let below = Rect::from_min_max(pos2(screen.left(), screen.bottom()), area.max);
+            ui.painter().galley(pos2(below.left() - foot * 0.02, below.center().y - name.size().y * 0.5), name, TEXT);
+        }
         if self.step != Step::Server {
-            if let Some(found) = &self.found {
-                let server = layout(ui, found.name(), Weight::Semibold, 20.0, DIM, screen.width() * 0.5, 1);
+            if let Some(found) = self.found.as_ref().filter(|_| foot > 0.0) {
+                let server = layout(ui, found.name(), Weight::Semibold, 20.0, DIM, screen.width() * 0.4, 1);
                 let corner = area.right_bottom() - vec2(edge, foot * 0.5) - vec2(server.size().x, server.size().y / 2.0);
                 ui.painter().galley(corner, server, DIM);
             }
             // Below where the Mac has its buttons.
-            let place = Rect::from_min_size(pos2(screen.left() - 52.0, area.top() + 36.0), Vec2::splat(36.0));
+            let place = Rect::from_min_size(pos2(screen.left() - if stem < 60.0 { 42.0 } else { 52.0 }, area.top() + if foot > 0.0 { 36.0 } else { 14.0 }), Vec2::splat(36.0));
             if at(ui, place, back_button).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                 self.back();
             }
@@ -217,11 +220,23 @@ impl SignIn {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.visuals_mut().text_cursor.stroke = Stroke::new(3.0, TEXT);
         let step = self.step;
-        match step {
+        let mut steps = |ui: &mut Ui| match step {
             Step::Server => self.server_step(ui),
             Step::Users => self.users_step(ui),
             Step::Password => self.password_step(ui),
             Step::Code => self.code_step(ui),
+        };
+        const NEEDED: f32 = 340.0;
+        if ui.available_height() < NEEDED {
+            egui::ScrollArea::vertical().id_salt(step as u8).auto_shrink(false).show(ui, |ui| {
+                let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), NEEDED), Sense::hover());
+                at(ui, whole, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    steps(ui);
+                });
+            });
+        } else {
+            steps(ui);
         }
         if self.step == step {
             if !self.drawn {
@@ -367,7 +382,7 @@ impl SignIn {
         let Some(found) = &self.found else { return };
         let (client, codes) = (found.client.clone(), found.codes);
         let mut form = ui.available_rect_before_wrap();
-        if let Some(user) = &self.user {
+        if let Some(user) = self.user.as_ref().filter(|_| form.width() >= 420.0) {
             let side = (form.width() * 0.3).min(form.height()).clamp(110.0, 320.0);
             let face = Rect::from_min_size(form.min, Vec2::splat(side));
             portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
@@ -416,10 +431,11 @@ impl SignIn {
         // To be read from across the room, so as large as it goes.
         let one = layout(ui, &code, Weight::Bold, 100.0, TEXT, f32::INFINITY, 1).size().x.max(1.0);
         let size = (room.x / one * 100.0).min((room.y - 170.0).max(80.0));
-        let digits = layout(ui, &code, Weight::Bold, size, TEXT, f32::INFINITY, 1);
+        // Digits this large would glare in full white.
+        let digits = layout(ui, &code, Weight::Bold, size, DIM, f32::INFINITY, 1);
         let (rect, response) = ui.allocate_exact_size(vec2(digits.size().x, size * 0.78), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &code));
-        ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, TEXT);
+        ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, DIM);
         ui.add_space(16.0);
         ui.scope(|ui| {
             ui.set_max_width(room.x.min(COLUMN));
@@ -473,7 +489,7 @@ fn title(ui: &mut Ui, text: &str, height: f32) {
     let large = layout(ui, text, Weight::Bold, height, TEXT, f32::INFINITY, 1);
     // One line right across, unless that would make it small.
     let size = (height * width / large.size().x.max(1.0)).min(height);
-    let words = if size >= 48.0 { layout(ui, text, Weight::Bold, size, TEXT, f32::INFINITY, 1) } else { headline(ui, text, TEXT, width, 160.0) };
+    let words = if size >= 48.0 { layout(ui, text, Weight::Bold, size, TEXT, f32::INFINITY, 1) } else { headline(ui, text, TEXT, width, (height * 1.5).min(160.0)) };
     let (rect, response) = ui.allocate_exact_size(words.size(), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, text));
     ui.painter().galley(rect.min, words, TEXT);
@@ -522,9 +538,12 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
     let width = ui.available_width().min(COLUMN);
     let above = label(ui, name, Weight::Medium, 15.0, DIM, 1);
     // Clickable, but no stop for the Tab key: that is the field inside.
-    let (all, frame) = ui.allocate_exact_size(vec2(width, FIELD), Sense::CLICK);
+    // Where there is no room for both, the button goes below.
+    let stacked = go.is_some() && width < 340.0;
+    let (all, frame) = ui.allocate_exact_size(vec2(width, if stacked { FIELD * 2.0 + 12.0 } else { FIELD }), Sense::CLICK);
     let button = go.as_ref().map(|go| layout(ui, go.name, Weight::Semibold, 20.0, TEXT, 300.0, 1).size().x + 44.0);
-    let rect = Rect::from_min_max(all.min, pos2(all.right() - button.map_or(0.0, |b| b + 16.0), all.bottom()));
+    let taken = if stacked { 0.0 } else { button.map_or(0.0, |b| b + 16.0) };
+    let rect = Rect::from_min_size(all.min, vec2(width - taken, FIELD));
     let hidden = reveal.as_ref().is_some_and(|r| !**r);
     let filled = !text.is_empty();
     let eye = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), Vec2::splat(36.0));
@@ -561,7 +580,7 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
     ui.painter().rect_filled(line, 0.0, TEXT);
     let mut gone = false;
     if let (Some(go), Some(button)) = (go, button) {
-        let place = Rect::from_min_max(pos2(all.right() - button, all.top()), all.max);
+        let place = if stacked { Rect::from_min_max(pos2(all.left(), all.bottom() - FIELD), all.max) } else { Rect::from_min_max(pos2(all.right() - button, all.top()), all.max) };
         gone = at(ui, place, |ui| ui.add_enabled_ui(go.ready && !go.busy, |ui| word_button(ui, go.name, go.ready || go.busy)).inner).clicked();
         if go.busy {
             // The line written on is the line that waits.
@@ -571,6 +590,7 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
     if frame.on_hover_cursor(CursorIcon::Text).clicked() {
         response.request_focus();
     }
+    ui.advance_cursor_after_rect(all);
     Entry { edit: response, go: gone }
 }
 
