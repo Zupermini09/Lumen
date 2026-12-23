@@ -158,4 +158,9 @@ jobs:
         run: |
           cd files && rm -rf ./*-screens
           sha256sum */* | sed 's#  .*/#  #' > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes */* SHA256SUMS.txt
+          # Made on the website, together with the tag? Then it only needs the files.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber */* SHA256SUMS.txt
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes */* SHA256SUMS.txt
+          fi
