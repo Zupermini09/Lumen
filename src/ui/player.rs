@@ -418,6 +418,10 @@ impl PlayerPage {
         let shifted = |key: Key| ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key));
         let pressed = |key: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         let step = self.settings.skip_seconds as i64;
+        // First, so that Escape and the key of another menu in one slow frame open the other menu.
+        if self.panel.is_some() && pressed(Key::Escape) {
+            self.panel = None;
+        }
         if self.panel.is_some() {
             // An open menu takes the keys that move through it.
             for (key, by) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1), (Key::PageUp, -8), (Key::PageDown, 8)] {
@@ -502,8 +506,7 @@ impl PlayerPage {
             return Some(Exit::Play(next));
         }
         if pressed(Key::Escape) {
-            if self.panel.take().is_some() {
-            } else if self.countdown.is_some() && !self.stay {
+            if self.countdown.is_some() && !self.stay {
                 self.stay = true;
             } else if self.fullscreen {
                 self.set_fullscreen(ui, false);
@@ -543,7 +546,7 @@ impl PlayerPage {
         if !waiting {
             self.waiting = None;
         }
-        let since = waiting.then(|| self.waiting.get_or_insert_with(Instant::now).elapsed().as_secs_f32()).unwrap_or(0.0);
+        let since = if waiting { self.waiting.get_or_insert_with(Instant::now).elapsed().as_secs_f32() } else { 0.0 };
         let mut place = false;
         let whole = area.width() >= VOLUME_FROM * k;
         if let Some(readout) = &self.readout {
@@ -1082,7 +1085,12 @@ impl PlayerPage {
             Panel::Volume => {}
             Panel::More => self.list(ui, body, "more", |ui, page| {
                 for cell in hidden {
-                    let detail = if cell.value.is_empty() { cell.key.to_owned() } else { format!("{}    {}", cell.value, cell.key) };
+                    // Cut the value here: the name and the key have to stay whole.
+                    let mut value: String = cell.value.chars().take(20).collect();
+                    if value.len() < cell.value.len() {
+                        value = format!("{}…", value.trim_end());
+                    }
+                    let detail = if value.is_empty() { cell.key.to_owned() } else { format!("{value}    {}", cell.key) };
                     if page.entry(ui, cell.name, &detail, false) {
                         let keyed = page.menu.keyed;
                         if cell.panel == Panel::Volume {
