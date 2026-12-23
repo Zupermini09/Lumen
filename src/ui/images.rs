@@ -120,11 +120,6 @@ impl Images {
             total -= bytes;
         }
     }
-
-    /// There is no such picture.
-    pub fn failed(&self, url: &str) -> bool {
-        matches!(self.shared.entries.lock().unwrap().get(&key(url)), Some(Entry { state: State::Missing(_), .. }))
-    }
 }
 
 impl Drop for Images {
