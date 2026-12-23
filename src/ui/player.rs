@@ -17,7 +17,7 @@ use crate::config::{Settings, SkipMode};
 use crate::jellyfin::playback::Reporter;
 use crate::jellyfin::{Item, TICKS_PER_MS, Track};
 use crate::player::render;
-use crate::session::{Failure, Session, same_language};
+use crate::session::{EngineAdvice, Failure, Session, same_language};
 
 const HIDE_AFTER: Duration = Duration::from_millis(2600);
 const READOUT: Duration = Duration::from_millis(1500);
@@ -910,10 +910,13 @@ impl PlayerPage {
             }
         }
         if let Some(segment) = self.session.segments.iter().find(|s| s.kind != "Unknown" && (s.start_ticks..s.end_ticks).contains(&(ms * TICKS_PER_MS))) {
-            text = format!("{text}    {}", segment_name(&segment.kind));
+            let name = segment_name(&segment.kind);
+            if !text.contains(name) {
+                text = format!("{text}    {name}");
+            }
         }
         let picture = sheet.and_then(|(url, info, tile)| cx.images.get(&url).map(|(texture, _)| (texture, info, tile)));
-        let galley = layout(ui, &text, Weight::Medium, 15.5 * k, TEXT, 320.0 * k, 1);
+        let galley = layout(ui, &text, Weight::Medium, 15.5 * k, TEXT, if picture.is_some() { 216.0 } else { 320.0 } * k, 1);
         let line = galley.size().y + 8.0 * k;
         let size = match &picture {
             Some((_, info, _)) => vec2(240.0, 240.0 * info.height as f32 / info.width.max(1) as f32) * k,
@@ -1270,6 +1273,9 @@ impl PlayerPage {
         }
         if !near_end {
             self.countdown = None;
+        } else if self.stay {
+            // Whoever wants to see the credits is not asked a second time.
+            return None;
         }
 
         let segment = segment?;
@@ -1355,56 +1361,78 @@ impl PlayerPage {
         let mut close = escape;
 
         let side = margin(area.width());
-        let left = area.left() + side;
-        let column = Rect::from_min_max(pos2(left, area.top()), pos2((left + 640.0 * k).min(area.right() - side), area.bottom()));
-        at(ui, column, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let page = area.shrink2(vec2(side, 0.0));
+        let buttons = |ui: &mut Ui, again: &mut bool, close: &mut bool| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                *again |= primary_button(ui, "", if trying { "Trying again…" } else { "Try again" }).clicked();
+                *close |= quiet_button(ui, "", "Back").clicked();
+            });
+        };
+        // When the page is longer than the window, the way out stays in sight below it.
+        let id = ui.scope_id().with("height");
+        let pinned = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) > area.height();
+        let (body, foot) = page.split_top_bottom_at_y(page.bottom() - if pinned { BUTTON_HEIGHT + 32.0 } else { 0.0 });
+        let used = at(ui, body, |ui| {
+            let list = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let reading = ui.available_width().min(620.0 * k);
+                let read = |ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(reading);
+                        label(ui, text, weight, size * k, color, 30);
+                    });
+                };
                 ui.add_space((area.height() * 0.09).clamp(28.0, 90.0));
-                let title = headline(ui, &failure.title, TEXT, ui.available_width(), 180.0);
+                let title = headline(ui, &failure.title, TEXT, ui.available_width(), (area.height() * 0.2).max(80.0));
                 let (place, response) = ui.allocate_exact_size(title.size(), Sense::hover());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &failure.title));
                 ui.painter().galley(place.min, title, TEXT);
-                ui.add_space(12.0 * k);
-                label(ui, &failure.message, Weight::Regular, 17.0 * k, TEXT, 12);
-                for (i, advice) in failure.engines.iter().enumerate() {
-                    ui.add_space(if i == 0 { 28.0 } else { 22.0 } * k);
-                    label(ui, &advice.problem, Weight::Semibold, 24.0 * k, TEXT, 3);
-                    ui.add_space(4.0 * k);
-                    match advice.advice.split_once("run: ") {
-                        Some((before, command)) => {
-                            let before = format!("{}:", before.trim_end().trim_end_matches(','));
-                            label(ui, &before, Weight::Regular, 16.0 * k, DIM, 3);
-                            ui.add_space(6.0 * k);
-                            command_line(ui, command, k);
+                ui.add_space(14.0 * k);
+                read(ui, &failure.message, Weight::Regular, 17.0, TEXT);
+                ui.add_space(28.0 * k);
+                let gap = 44.0 * k;
+                let beside = failure.engines.len() == 2 && ui.available_width() > 1000.0 * k;
+                if beside {
+                    let width = ((ui.available_width() - gap) / 2.0).min(520.0 * k);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for advice in &failure.engines {
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                advise(ui, advice, k);
+                            });
                         }
-                        None => {
-                            label(ui, &advice.advice, Weight::Regular, 16.0 * k, DIM, 6);
-                        }
-                    }
-                    ui.add_space(8.0 * k);
-                    let site = advice.engine.website();
-                    if link(ui, &format!("{} website", advice.engine.name()), 15.0 * k, TEXT).on_hover_text(site).clicked() {
-                        ui.ctx().open_url(OpenUrl::new_tab(site));
+                    });
+                } else {
+                    for advice in &failure.engines {
+                        ui.scope(|ui| {
+                            ui.set_max_width(reading);
+                            advise(ui, advice, k);
+                        });
+                        ui.add_space(22.0 * k);
                     }
                 }
-                ui.add_space(30.0 * k);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    again |= primary_button(ui, "", if trying { "Trying again…" } else { "Try again" }).clicked();
-                    close |= quiet_button(ui, "", "Back").clicked();
-                });
-                ui.add_space(34.0 * k);
-                label(ui, "What Lumen tried", Weight::Semibold, 19.0 * k, TEXT, 1);
+                ui.add_space(if beside { 34.0 } else { 6.0 } * k);
+                if !pinned {
+                    buttons(ui, &mut again, &mut close);
+                    ui.add_space(36.0 * k);
+                }
+                read(ui, "What Lumen tried", Weight::Semibold, 19.0, TEXT);
                 ui.add_space(4.0 * k);
-                label(ui, &failure.details, Weight::Regular, 14.5 * k, DIM, 30);
+                read(ui, &failure.details, Weight::Regular, 14.5, DIM);
                 ui.add_space(8.0 * k);
                 if link(ui, "Copy this for a bug report", 15.0 * k, TEXT).clicked() {
                     ui.ctx().copy_text(format!("Lumen {} on {}\n{}\n{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, failure.title, failure.details));
                 }
-                ui.add_space(40.0);
+                ui.add_space(28.0);
             });
+            list.content_size.y
         });
+        ui.data_mut(|d| d.insert_temp(id, used + if pinned { BUTTON_HEIGHT + 36.0 * k } else { 0.0 }));
+        if pinned {
+            at(ui, foot.translate(vec2(0.0, 16.0)), |ui| buttons(ui, &mut again, &mut close));
+        }
         if again && !trying {
             self.session.start_over();
         }
@@ -1564,6 +1592,30 @@ fn delay_line(ui: &mut Ui, rect: Rect, keys: &str, delay: i64, k: f32) -> Option
     let keys = layout(ui, keys, Weight::Regular, 13.5 * k, DIM, 90.0 * k, 1);
     ui.painter().galley(pos2(x, row.center().y - keys.size().y / 2.0), keys, DIM);
     by
+}
+
+/// What is wrong with a player, and what to do about it.
+fn advise(ui: &mut Ui, advice: &EngineAdvice, k: f32) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    label(ui, &advice.problem, Weight::Semibold, 24.0 * k, TEXT, 3);
+    ui.add_space(4.0 * k);
+    match advice.advice.split_once("run: ") {
+        Some((before, command)) => {
+            // "In a terminal, run:" says little to somebody who has never done it.
+            let known = before.trim_end().trim_end_matches("In a terminal,").trim();
+            label(ui, format!("{known} Open a terminal, paste this and press Enter:").trim(), Weight::Regular, 16.0 * k, DIM, 3);
+            ui.add_space(8.0 * k);
+            command_line(ui, command, k);
+        }
+        None => {
+            label(ui, &advice.advice, Weight::Regular, 16.0 * k, DIM, 6);
+        }
+    }
+    ui.add_space(10.0 * k);
+    let site = advice.engine.website();
+    if link(ui, &format!("Or go to the {} website", advice.engine.name()), 15.0 * k, TEXT).on_hover_text(site).clicked() {
+        ui.ctx().open_url(OpenUrl::new_tab(site));
+    }
 }
 
 /// Something to type into a terminal, with a way to copy it.
