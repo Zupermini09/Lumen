@@ -115,8 +115,6 @@ pub struct Item {
     pub backdrop_image_tags: Vec<String>,
     pub parent_backdrop_item_id: Option<String>,
     pub parent_backdrop_image_tags: Vec<String>,
-    pub parent_logo_item_id: Option<String>,
-    pub parent_logo_image_tag: Option<String>,
     pub parent_thumb_item_id: Option<String>,
     pub parent_thumb_image_tag: Option<String>,
     pub series_primary_image_tag: Option<String>,
@@ -251,10 +249,6 @@ impl Item {
             return Some(ImageRef::new(&self.id, "Backdrop", tag));
         }
         Some(ImageRef::new(self.parent_backdrop_item_id.as_ref()?, "Backdrop", self.parent_backdrop_image_tags.first()?))
-    }
-
-    pub fn logo(&self) -> Option<ImageRef> {
-        self.own("Logo").or_else(|| Some(ImageRef::new(self.parent_logo_item_id.as_ref()?, "Logo", self.parent_logo_image_tag.as_ref()?)))
     }
 
     fn own(&self, kind: &'static str) -> Option<ImageRef> {

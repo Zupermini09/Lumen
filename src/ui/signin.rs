@@ -307,8 +307,8 @@ impl SignIn {
         let columns = (1..=users.len().clamp(1, 12)).max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(1);
         // With very many people the list scrolls.
         let (columns, face) = match largest(columns) {
-            face if face >= 100.0 => (columns, face.floor()),
-            _ => (((room.x + GAP) / (112.0 + GAP)) as usize, 112.0),
+            face if face >= 72.0 => (columns, face.floor()),
+            _ => (((room.x + GAP) / (96.0 + GAP)) as usize, 96.0),
         };
         let full = users.len().div_ceil(columns) as f32 * (face + NAME);
         let busy = self.signing.loading();
@@ -334,7 +334,7 @@ impl SignIn {
                     if busy && self.user.as_ref().is_some_and(|s| s.id == user.id) {
                         waiting(ui, Rect::from_min_size(picture.left_bottom() - vec2(0.0, 6.0), vec2(face, 6.0)), INK, TEXT);
                     }
-                    let name = layout(ui, &user.name, Weight::Semibold, 20.0, INK, face, 1);
+                    let name = layout(ui, &user.name, Weight::Semibold, if face < 100.0 { 16.0 } else { 20.0 }, INK, face, 1);
                     ui.painter().galley(picture.left_bottom() + vec2(0.0, 9.0), name, INK);
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !busy {
                         picked = Some(Some(user.clone()));
@@ -418,12 +418,12 @@ impl SignIn {
         let one = layout(ui, &code, Weight::Bold, 100.0, INK, f32::INFINITY, 1).size().x.max(1.0);
         let size = (room.x / one * 100.0).min((room.y - 170.0).max(80.0));
         let digits = layout(ui, &code, Weight::Bold, size, INK, f32::INFINITY, 1);
-        let (rect, response) = ui.allocate_exact_size(vec2(digits.size().x, size * 0.86), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(digits.size().x, size * 0.78), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &code));
         ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, INK);
         ui.add_space(16.0);
         ui.scope(|ui| {
-            ui.set_max_width(COLUMN);
+            ui.set_max_width(room.x.min(COLUMN));
             label(ui, "Open Jellyfin where you are signed in already, choose Quick Connect in the user menu and enter this code.", Weight::Regular, 17.0, INK, 4);
         });
         ui.add_space(20.0);
@@ -553,7 +553,7 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
             ui.painter().rect_filled(eye, 0.0, INK);
         }
         ui.painter().text(eye.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(20.0), if on { TEXT } else { INK });
-        if look.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name).clicked() {
+        if explained(look.on_hover_cursor(CursorIcon::PointingHand), name).clicked() {
             *reveal = !*reveal;
             response.request_focus();
         }

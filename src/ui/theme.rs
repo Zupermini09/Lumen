@@ -170,13 +170,6 @@ pub fn headline(ui: &Ui, text: &str, color: Color32, width: f32, height: f32) ->
     layout(ui, text, Weight::Bold, 34.0, color, width, 3)
 }
 
-/// Like `layout`, with every line centred. Paint it at the middle of the column.
-pub fn layout_centered(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    let mut job = (*layout(ui, text, weight, size, color, width, rows).job).clone();
-    job.halign = egui::Align::Center;
-    ui.fonts_mut(|f| f.layout_job(job))
-}
-
 /// Adds text to the page as a normal widget.
 pub fn label(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, rows: usize) -> egui::Response {
     let galley = layout(ui, text, weight, size, color, ui.available_width(), rows);

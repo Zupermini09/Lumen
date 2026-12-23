@@ -64,6 +64,7 @@ pub fn gradient(painter: &egui::Painter, rect: Rect, from: Color32, to: Color32,
 }
 
 /// Where the picture and the words go at the top of a page that is about one film.
+#[allow(dead_code)]
 pub struct Opening {
     /// Uncut 16:9 against the right edge, or across the top of a narrow window. Nothing is written on it.
     pub picture: Rect,
@@ -72,6 +73,7 @@ pub struct Opening {
 }
 
 /// `page` is the place of the page as it is scrolled now, `window` how high the window is.
+#[allow(dead_code)]
 pub fn opening(page: Rect, window: f32) -> Opening {
     let side = margin(page.width());
     let top = page.top() + NAV_HEIGHT;
@@ -228,7 +230,14 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool
     let weight = if lit && glyph != icon::CHECK { Weight::Icon } else { Weight::Line };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, weight.font(size * 0.48), color);
     focus_ring(ui, &response, rect, 0.0);
-    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
+    explained(response.on_hover_cursor(CursorIcon::PointingHand), name)
+}
+
+/// The name of something that shows only an icon, once the pointer rests on it.
+pub fn explained(response: Response, text: &str) -> Response {
+    response.on_hover_ui(|ui| {
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| label(ui, text, Weight::Medium, 14.5, TEXT, 2));
+    })
 }
 
 /// The way back.
@@ -237,6 +246,7 @@ pub fn back_button(ui: &mut Ui) -> Response {
 }
 
 /// A word that is on or off, such as a filter: on is paper with ink.
+#[allow(dead_code)]
 pub fn toggle_word(ui: &mut Ui, text: &str, on: bool) -> Response {
     let galley = layout(ui, text, Weight::Semibold, 17.0, TEXT, 260.0, 1);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 34.0), Sense::click());
