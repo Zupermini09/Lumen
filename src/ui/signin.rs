@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 use super::theme::*;
 use super::widgets::*;
 use super::{
-    NAV_HEIGHT, art, avatar_circle,
+    NAV_HEIGHT, art, portrait,
     images::Images,
     loader::Loader,
     soon, window_drag,
@@ -325,7 +325,7 @@ impl SignIn {
                     }
                     let lift = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.14);
                     let face = Rect::from_min_size(corner, Vec2::splat(FACE)).scale_from_center(1.0 + 0.06 * lift);
-                    avatar_circle(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
+                    portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
                     if busy && self.user.as_ref().is_some_and(|s| s.id == user.id) {
                         ui.painter().circle_filled(face.center(), face.width() / 2.0, black(0.55));
                         spinner(ui, face.center(), 14.0);
@@ -371,7 +371,7 @@ impl SignIn {
         let (client, codes) = (found.client.clone(), found.codes);
         if let Some(user) = &self.user {
             let (face, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
-            avatar_circle(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
+            portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
             ui.add_space(16.0);
             centered(ui, &user.name, Weight::Semibold, 22.0, TEXT, COLUMN, 1);
         } else {
