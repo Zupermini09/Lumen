@@ -75,28 +75,13 @@ impl Home {
             self.before = None;
         }
         let layers: Vec<(String, f32)> = self.before.iter().map(|b| (b.clone(), 1.0)).chain(self.art.iter().map(|a| (a.clone(), turn))).collect();
-        for (url, alpha) in &layers {
-            picture_url(ui, cx, url, area, 0.0, 0.2, *alpha);
-        }
-        // Further down the page it goes out of focus and makes room for the rows.
-        if scrolled > 0.0 {
-            for (url, alpha) in &layers {
-                soft_picture(ui, &cx.images, url, area, area, 0.0, alpha * scrolled);
-            }
-            ui.painter().rect_filled(area, 0.0, black(0.5 * scrolled));
-        }
-        let left = Rect::from_min_size(area.min, vec2(area.width() * 0.68, area.height()));
-        gradient(ui.painter(), left, black(0.72), black(0.0), true);
-        let bottom = Rect::from_min_max(pos2(area.left(), area.top() + area.height() * 0.4), area.max);
-        gradient(ui.painter(), bottom, black(0.0), black(0.84), false);
-        gradient(ui.painter(), Rect::from_min_size(area.min, vec2(area.width(), 130.0)), black(0.32), black(0.0), false);
         // Kept for the sign-in page.
         if let (Some(url), Some(server)) = (&self.art, &mut cx.settings.server)
             && server.picture.as_ref() != Some(url)
         {
             server.picture = Some(url.clone());
         }
-        cx.behind = Some(Behind { rect: area, layers });
+        full_art(ui, cx, area, layers, scrolled);
     }
 
     /// Name, facts and buttons of what is shown, ending at the bottom of `rect`.
@@ -259,9 +244,7 @@ impl Page for Home {
         let items = if waiting { Vec::new() } else { shelf([self.resume.get().map(|v| &*v), self.next.get().map(|v| &*v), self.featured.get().map(|v| &*v)]) };
         let item = items.iter().find(|i| Some(&i.id) == self.shown.as_ref()).or(items.first()).cloned();
         self.shown = item.as_ref().map(|i| i.id.clone());
-        let place = ui.scope_id().with("scrolled");
-        let scrolled: f32 = ui.data(|d| d.get_temp(place)).unwrap_or(0.0);
-        self.paint_art(ui, cx, area, item.as_ref(), (scrolled / (area.height() * 0.45)).clamp(0.0, 1.0));
+        self.paint_art(ui, cx, area, item.as_ref(), scrolled(ui, area));
 
         let output = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if items.is_empty() {
@@ -295,10 +278,7 @@ impl Page for Home {
             ui.add_space(30.0);
         });
         let offset = output.state.clamped_offset().y;
-        ui.data_mut(|d| d.insert_temp(place, offset));
-        if offset != scrolled {
-            ui.ctx().request_repaint();
-        }
+        remember_scroll(ui, offset);
         offset
     }
 }

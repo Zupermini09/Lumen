@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions, Vec2};
 
 const WORKERS: usize = 6;
 const MEMORY_LIMIT: usize = 400 << 20;
@@ -19,8 +19,26 @@ pub fn width_step(pixels: f32) -> u32 {
     WIDTHS.into_iter().find(|w| *w as f32 >= pixels * 0.92).unwrap_or(3840)
 }
 
-/// Sets the key of a blurred picture apart from the sharp one.
-const SOFT: u64 = 0x5af7_5af7_5af7_5af7;
+/// What is made of the file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Sharp,
+    /// Out of focus, for what lies behind glass.
+    Soft,
+    /// Out of focus and dark, however bright the picture is.
+    Glow,
+}
+
+impl Look {
+    /// Sets the keys of the same picture apart.
+    fn salt(self) -> u64 {
+        match self {
+            Look::Sharp => 0,
+            Look::Soft => 0x5af7_5af7_5af7_5af7,
+            Look::Glow => 0x610e_610e_610e_610e,
+        }
+    }
+}
 
 enum State {
     Waiting,
@@ -37,7 +55,7 @@ struct Entry {
 struct Job {
     key: u64,
     url: String,
-    soft: bool,
+    look: Look,
 }
 
 #[derive(Default)]
@@ -72,16 +90,21 @@ impl Images {
 
     /// The picture and how long it has been there (for fading in). None while it is on its way, or does not exist.
     pub fn get(&self, url: &str) -> Option<(TextureHandle, f32)> {
-        self.find(url, false)
+        self.find(url, Look::Sharp)
     }
 
     /// The same picture out of focus, for what lies behind glass.
     pub fn soft(&self, url: &str) -> Option<(TextureHandle, f32)> {
-        self.find(url, true)
+        self.find(url, Look::Soft)
     }
 
-    fn find(&self, url: &str, soft: bool) -> Option<(TextureHandle, f32)> {
-        let key = if soft { key(url) ^ SOFT } else { key(url) };
+    /// Its colours as a dim light, for the background of a page.
+    pub fn glow(&self, url: &str) -> Option<(TextureHandle, f32)> {
+        self.find(url, Look::Glow)
+    }
+
+    fn find(&self, url: &str, look: Look) -> Option<(TextureHandle, f32)> {
+        let key = key(url) ^ look.salt();
         let now = Instant::now();
         let mut entries = self.shared.entries.lock().unwrap();
         let entry = entries.get_mut(&key);
@@ -96,7 +119,7 @@ impl Images {
         }
         entries.insert(key, Entry { state: State::Waiting, used: now });
         drop(entries);
-        self.shared.queue.lock().unwrap().jobs.push(Job { key, url: url.into(), soft });
+        self.shared.queue.lock().unwrap().jobs.push(Job { key, url: url.into(), look });
         self.shared.wake.notify_one();
         None
     }
@@ -168,8 +191,8 @@ fn worker(shared: &Shared, folder: &std::path::Path, agent: &ureq::Agent, ctx: &
                 queue = shared.wake.wait(queue).unwrap();
             }
         };
-        let file = folder.join(format!("{:016x}", if job.soft { job.key ^ SOFT } else { job.key }));
-        let state = match load(&file, &job.url, job.soft, agent) {
+        let file = folder.join(format!("{:016x}", job.key ^ job.look.salt()));
+        let state = match load(&file, &job.url, job.look, agent) {
             Some(image) => State::Ready { texture: ctx.load_texture("picture", image, TextureOptions::LINEAR), since: Instant::now() },
             None => State::Missing(Instant::now()),
         };
@@ -180,8 +203,12 @@ fn worker(shared: &Shared, folder: &std::path::Path, agent: &ureq::Agent, ctx: &
     }
 }
 
-fn load(file: &std::path::Path, url: &str, soft: bool, agent: &ureq::Agent) -> Option<ColorImage> {
-    let decode = if soft { blurred } else { decode };
+fn load(file: &std::path::Path, url: &str, look: Look, agent: &ureq::Agent) -> Option<ColorImage> {
+    let decode = |bytes: &[u8]| match look {
+        Look::Sharp => decode(bytes),
+        Look::Soft => blurred(bytes),
+        Look::Glow => blurred(bytes).map(dimmed),
+    };
     if let Some(image) = fs::read(file).ok().and_then(|bytes| decode(&bytes)) {
         return Some(image);
     }
@@ -211,6 +238,20 @@ fn blurred(bytes: &[u8]) -> Option<ColorImage> {
     let soft = image::imageops::blur(&small, 7.0);
     let size = [soft.width() as usize, soft.height() as usize];
     Some(ColorImage::from_rgb(size, soft.as_raw()))
+}
+
+/// The page has to stay dark behind white text, also when the picture is all snow. Its colours get stronger instead.
+fn dimmed(mut image: ColorImage) -> ColorImage {
+    const MOST: f32 = 24.0;
+    let light = |c: &Color32| 0.3 * c.r() as f32 + 0.59 * c.g() as f32 + 0.11 * c.b() as f32;
+    let mean = image.pixels().iter().map(light).sum::<f32>() / image.pixels().len().max(1) as f32;
+    let scale = (MOST / mean.max(1.0)).min(0.4);
+    for pixel in image.pixels_mut() {
+        let grey = light(pixel);
+        let channel = |v: u8| ((grey + (v as f32 - grey) * 1.5) * scale).clamp(0.0, 70.0) as u8;
+        *pixel = Color32::from_rgb(channel(pixel.r()), channel(pixel.g()), channel(pixel.b()));
+    }
+    image
 }
 
 fn trim_disk(folder: &std::path::Path) {
@@ -259,6 +300,14 @@ mod tests {
         assert!((wide.width() - 0.5).abs() < 1e-4 && (wide.min.x - 0.25).abs() < 1e-4);
         let tall = cover(vec2(1000.0, 2000.0), vec2(100.0, 100.0), 0.0);
         assert!((tall.height() - 0.5).abs() < 1e-4 && tall.min.y == 0.0);
+    }
+
+    #[test]
+    fn glow_stays_dark() {
+        let snow = dimmed(ColorImage::filled([4, 4], Color32::from_rgb(240, 245, 250)));
+        assert!(snow.pixels()[0].g() < 30);
+        let night = dimmed(ColorImage::filled([4, 4], Color32::from_rgb(10, 20, 40)));
+        assert!(night.pixels()[0].b() > night.pixels()[0].r());
     }
 
     #[test]

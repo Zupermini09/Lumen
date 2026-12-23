@@ -96,6 +96,7 @@ pub struct Item {
     pub end_date: Option<String>,
     pub status: Option<String>,
     pub premiere_date: Option<String>,
+    pub production_locations: Vec<String>,
     pub official_rating: Option<String>,
     pub community_rating: Option<f64>,
     pub critic_rating: Option<f64>,
@@ -405,7 +406,7 @@ impl Stream {
             parts.push("Separate file".into());
         }
         parts.retain(|p| !p.is_empty());
-        parts.join(" · ")
+        parts.join("   ")
     }
 
     /// "4K", "1080p" ... by width, so that wide films without black bars still count as what they are.
@@ -447,7 +448,7 @@ impl MediaSource {
         tracks.iter().enumerate().map(|(i, t)| Track { name: name(i, t), ..t.clone() }).collect()
     }
 
-    /// "4K · Dolby Vision · 62 GB"
+    /// "4K   Dolby Vision   62 GB"
     pub fn summary(&self) -> String {
         let video = self.video();
         let mut parts: Vec<String> = [video.and_then(Stream::resolution), video.and_then(Stream::dynamic_range)].into_iter().flatten().map(str::to_owned).collect();
@@ -455,7 +456,7 @@ impl MediaSource {
             let size = size as f64 / 1e9;
             parts.push(if size < 10.0 { format!("{size:.1} GB") } else { format!("{size:.0} GB") });
         }
-        parts.join(" · ")
+        parts.join("   ")
     }
 
     pub fn video(&self) -> Option<&Stream> {
@@ -515,7 +516,7 @@ mod tests {
         let texts: Vec<String> = source.tracks("Audio").into_iter().map(|t| format!("{}: {}", t.name, t.detail)).collect();
         assert_eq!(
             texts,
-            ["Danish: Dolby Digital 5.1 · Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
+            ["Danish: Dolby Digital 5.1   Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
         );
         let subtitle = |index, title: &str| Stream { index, kind: "Subtitle".into(), display_title: Some(title.into()), codec: Some("subrip".into()), ..Default::default() };
         let twice = MediaSource { media_streams: vec![subtitle(1, "Spanish - SUBRIP"), subtitle(2, "Danish - SUBRIP"), subtitle(3, "Spanish - SUBRIP")], ..Default::default() };

@@ -334,6 +334,10 @@ impl Client {
         self.list(&format!("Items?userId={}&searchTerm={}&recursive=true&includeItemTypes={kinds}&limit={limit}&{LIST_FIELDS}", self.user_id, encode(term)))
     }
 
+    pub fn search_people(&self, term: &str) -> Result<Vec<Item>> {
+        self.list(&format!("Persons?userId={}&searchTerm={}&limit=12&enableImageTypes=Primary", self.user_id, encode(term)))
+    }
+
     pub fn favorites(&self, kinds: &str) -> Result<Vec<Item>> {
         self.list(&format!(
             "Items?userId={}&filters=IsFavorite&recursive=true&includeItemTypes={kinds}&sortBy=SortName&limit=200&{LIST_FIELDS}",

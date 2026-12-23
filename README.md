@@ -10,7 +10,8 @@ in the middle of a 4K film.
   fix it.
 - **Original quality** by default, with HDR10, HLG and Dolby Vision (with an HDR10 base) adapted to your screen.
 - **Made for the couch and the desk:** resume, next episode, skip intro and credits, chapters, previews on the time
-  line, subtitles in your language, your own list.
+  line, subtitles in your language, your own list, libraries as posters or as a list.
+- **Dark** on every page, in windows from 480 × 400 up.
 - **Sign in** with a password or with Quick Connect.
 
 ## Install
@@ -67,18 +68,27 @@ Fedora leaves some codecs out of its own packages. If a film ends up being conve
 | Key | |
 |---|---|
 | Space, K | Pause |
-| ← → | Skip back and forward (5 to 30 seconds, see Settings) |
-| J, L | Skip 30 seconds |
-| ↑ ↓, wheel | Volume |
-| M | Sound off |
-| F, double click | Full screen |
-| S | Next subtitles |
-| G, H | Subtitles earlier, later |
-| [ ] | Slower, faster |
+| ← → | Skip back, forward |
+| J, L | 30 seconds back, forward |
+| PgUp, PgDn | Chapter before, after |
 | N | Next episode |
-| Esc | Close |
+| Enter | Skip intro, play next |
+| ↑ ↓, wheel | Volume |
+| M | Sound off, on |
+| [ ] | Slower, faster |
+| F, double click | Full screen |
+| S, C | Next subtitles |
+| G, H | Subtitles earlier, later |
+| Shift G, H | Sound earlier, later |
+| T, A | Sound and subtitles |
+| Q | Quality and speed |
+| X | Chapters |
+| E | Episodes |
+| ?, F1 | These keys |
+| Esc | Close menu, then video |
+| Backspace | Close the video |
 
-Ctrl+F (⌘F) searches from anywhere.
+The same list is in *Settings* and behind `?` while a video plays. Ctrl+F (⌘F) searches from anywhere.
 
 ## When something does not work
 

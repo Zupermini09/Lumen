@@ -41,11 +41,25 @@ pub struct Behind {
     pub rect: Rect,
     /// Pictures from back to front, with how strongly each shows.
     pub layers: Vec<(String, f32)>,
+    /// The pictures are dimmed, as `glow` paints them.
+    pub dim: bool,
+    /// Or a video, already out of focus.
+    pub video: Option<egui::TextureId>,
+}
+
+impl Behind {
+    pub fn art(rect: Rect, layers: Vec<(String, f32)>) -> Self {
+        Self { rect, layers, dim: false, video: None }
+    }
 }
 
 /// Paints the soft version of what is behind `rect`.
 pub fn soft_picture(ui: &Ui, images: &Images, url: &str, whole: Rect, rect: Rect, radius: f32, alpha: f32) {
-    let Some((texture, age)) = images.soft(url) else { return };
+    paint_part(ui, images.soft(url), whole, rect, radius, alpha);
+}
+
+fn paint_part(ui: &Ui, picture: Option<(egui::TextureHandle, f32)>, whole: Rect, rect: Rect, radius: f32, alpha: f32) {
+    let Some((texture, age)) = picture else { return };
     let fade = (age / 0.25).min(1.0);
     if fade < 1.0 {
         ui.ctx().request_repaint();
@@ -57,17 +71,35 @@ pub fn soft_picture(ui: &Ui, images: &Images, url: &str, whole: Rect, rect: Rect
     ui.painter().add(RectShape::filled(rect, radius, tint).with_texture(texture.id(), uv));
 }
 
+/// How much of what is behind the glass gets lost: a little for buttons, more where there is text to read.
+const THIN: u8 = 150;
+const THICK: u8 = 206;
+
 /// A pane of tinted glass. Without anything known behind it, it is nearly solid.
 pub fn glass(ui: &Ui, images: &Images, behind: Option<&Behind>, rect: Rect, radius: f32) {
+    pane(ui, images, behind, rect, radius, THIN);
+}
+
+/// The same for lists and text.
+pub fn thick_glass(ui: &Ui, images: &Images, behind: Option<&Behind>, rect: Rect, radius: f32) {
+    pane(ui, images, behind, rect, radius, THICK);
+}
+
+fn pane(ui: &Ui, images: &Images, behind: Option<&Behind>, rect: Rect, radius: f32, tint: u8) {
     let painter = ui.painter();
     painter.add(Shadow { offset: [0, 6], blur: 26, spread: 0, color: black(0.28) }.as_shape(rect, radius));
     match behind {
         Some(behind) => {
             painter.rect_filled(rect, radius, SURFACE);
             for (url, alpha) in &behind.layers {
-                soft_picture(ui, images, url, behind.rect, rect, radius, *alpha);
+                paint_part(ui, if behind.dim { images.glow(url) } else { images.soft(url) }, behind.rect, rect, radius, *alpha);
             }
-            painter.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(34, 34, 38, 150));
+            if let Some(video) = behind.video {
+                // The video may end before the glass does.
+                let part = Rect::from_min_max(((rect.min - behind.rect.min) / behind.rect.size()).to_pos2(), ((rect.max - behind.rect.min) / behind.rect.size()).to_pos2());
+                painter.with_clip_rect(behind.rect.intersect(painter.clip_rect())).add(RectShape::filled(rect, radius, Color32::WHITE).with_texture(video, part));
+            }
+            painter.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(34, 34, 38, tint));
         }
         None => {
             painter.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(40, 40, 43, 244));
@@ -111,20 +143,45 @@ pub fn gradient(painter: &egui::Painter, rect: Rect, from: Color32, to: Color32,
     painter.add(Shape::mesh(mesh));
 }
 
-/// The big picture behind the top of a page, melting into the background at the bottom and dark where the text goes.
-pub fn backdrop(ui: &Ui, cx: &Cx, rect: Rect, image: Option<&ImageRef>, alpha: f32) {
-    picture(ui, cx, image, rect, 0.0, 0.2, alpha);
+/// Artwork across the whole window, from back to front. As the page scrolls (0 to 1) it goes out of focus and makes room.
+pub fn full_art(ui: &Ui, cx: &mut Cx, area: Rect, layers: Vec<(String, f32)>, scrolled: f32) {
+    for (url, alpha) in &layers {
+        picture_url(ui, cx, url, area, 0.0, 0.2, *alpha);
+    }
+    if scrolled > 0.0 {
+        for (url, alpha) in &layers {
+            soft_picture(ui, &cx.images, url, area, area, 0.0, alpha * scrolled);
+        }
+        ui.painter().rect_filled(area, 0.0, black(0.5 * scrolled));
+    }
+    let left = Rect::from_min_size(area.min, vec2(area.width() * 0.68, area.height()));
+    gradient(ui.painter(), left, black(0.72), black(0.0), true);
+    let bottom = Rect::from_min_max(pos2(area.left(), area.top() + area.height() * 0.4), area.max);
+    gradient(ui.painter(), bottom, black(0.0), black(0.84), false);
+    gradient(ui.painter(), Rect::from_min_size(area.min, vec2(area.width(), 130.0)), black(0.32), black(0.0), false);
+    cx.behind = Some(Behind::art(area, layers));
 }
 
-pub fn backdrop_shade(ui: &Ui, rect: Rect) {
-    let clear = BACKGROUND.gamma_multiply(0.0);
-    let painter = ui.painter();
-    let side = Rect::from_min_size(rect.min, vec2(rect.width() * 0.72, rect.height()));
-    gradient(painter, side, BACKGROUND.gamma_multiply(0.82), clear, true);
-    let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * 0.55), rect.max);
-    gradient(painter, bottom, clear, BACKGROUND, false);
-    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 120.0));
-    gradient(painter, top, black(0.45), black(0.0), false);
+/// How far the art of a page has gone out of focus, by how far the page was scrolled in the last frame.
+pub fn scrolled(ui: &Ui, area: Rect) -> f32 {
+    let offset: f32 = ui.data(|d| d.get_temp(ui.scope_id().with("scrolled"))).unwrap_or(0.0);
+    (offset / (area.height() * 0.45)).clamp(0.0, 1.0)
+}
+
+pub fn remember_scroll(ui: &Ui, offset: f32) {
+    let place = ui.scope_id().with("scrolled");
+    if ui.data(|d| d.get_temp::<f32>(place)) != Some(offset) {
+        ui.data_mut(|d| d.insert_temp(place, offset));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// For pages about many things: the light of the last front page, far out of focus.
+pub fn glow(ui: &Ui, cx: &mut Cx) {
+    let area = ui.max_rect();
+    let Some(url) = cx.settings.server.as_ref().and_then(|s| s.picture.clone()) else { return };
+    paint_part(ui, cx.images.glow(&url), area, area, 0.0, 1.0);
+    cx.behind = Some(Behind { dim: true, ..Behind::art(area, vec![(url, 1.0)]) });
 }
 
 /// The logo of a film or show, or its name in large type. Returns the height it takes.
@@ -197,12 +254,10 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
-/// "2019-03-12T00:00:00Z" as "12 Mar 2019".
+/// "2019-03-12T00:00:00Z" as "12 Mar 2019". Servers store midnight where they are, which in UTC may be the evening before.
 pub fn date(text: &str) -> Option<String> {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let mut parts = text.get(..10)?.split('-');
-    let (year, month, day) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<u32>().ok()?);
-    Some(format!("{day} {} {year}", MONTHS.get(month.checked_sub(1)?)?))
+    let time = chrono::NaiveDateTime::parse_from_str(text.get(..19)?, "%Y-%m-%dT%H:%M:%S").ok()?;
+    Some((time + chrono::Duration::hours(12)).format("%-d %b %Y").to_string())
 }
 
 /// "1:02:03" or "4:05".
@@ -282,6 +337,53 @@ pub fn text_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
     dropdown(ui, text, Weight::Medium, 14.0, DIM, contents);
 }
 
+/// The height of a filter.
+pub const CHIP: f32 = 36.0;
+
+/// A capsule with a choice in it.
+pub fn chip_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
+    let galley = layout(ui, text, Weight::Medium, 14.0, TEXT, 260.0, 1);
+    let (rect, response) = chip(ui, galley.size().x + 50.0, text, false);
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    ui.painter().text(rect.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, icon::CARET_DOWN, Weight::Line.font(12.0), TEXT);
+    menu_below(&response, rect.width(), contents);
+}
+
+/// A capsule that is on or off.
+pub fn chip_toggle(ui: &mut Ui, text: &str, on: &mut bool) {
+    let color = if *on { Color32::BLACK } else { TEXT };
+    let galley = layout(ui, text, Weight::Medium, 14.0, color, 200.0, 1);
+    let (rect, response) = chip(ui, galley.size().x + 32.0, text, *on);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    if response.clicked() {
+        *on = !*on;
+    }
+}
+
+/// An icon in a capsule.
+pub fn chip_icon(ui: &mut Ui, glyph: &str, name: &str) -> Response {
+    let (rect, response) = chip(ui, CHIP + 6.0, name, false);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(18.0), TEXT);
+    response.on_hover_text(name)
+}
+
+fn chip(ui: &mut Ui, width: f32, name: &str, on: bool) -> (Rect, Response) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, CHIP), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+    ui.painter().rect_filled(rect, CHIP / 2.0, if on { TEXT } else { white(0.12 + 0.08 * hover) });
+    focus_ring(ui, &response, rect, CHIP / 2.0);
+    (rect, response.on_hover_cursor(CursorIcon::PointingHand))
+}
+
+fn menu_below(response: &Response, width: f32, contents: impl FnOnce(&mut Ui)) {
+    egui::Popup::menu(response).gap(6.0).show(|ui| {
+        ui.set_width(width.max(230.0));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::ScrollArea::vertical().max_height(380.0).show(ui, contents);
+    });
+}
+
 /// The same as the title of what follows.
 pub fn title_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
     dropdown(ui, text, Weight::Semibold, 20.0, TEXT, contents);
@@ -293,17 +395,12 @@ fn dropdown(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, 
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, text));
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
     let around = rect.expand2(vec2(9.0, 0.0));
-    ui.painter().rect_filled(around, 7.0, white(0.10 * hover));
+    ui.painter().rect_filled(around, 12.0, white(0.10 * hover));
     let color = color.lerp_to_gamma(TEXT, hover);
     ui.painter().galley_with_override_text_color(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
     ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, icon::CARET_DOWN, Weight::Line.font(size * 0.86), color);
-    focus_ring(ui, &response, around, 7.0);
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    egui::Popup::menu(&response).gap(6.0).show(|ui| {
-        ui.set_width(rect.width().max(230.0));
-        ui.spacing_mut().item_spacing.y = 2.0;
-        egui::ScrollArea::vertical().max_height(380.0).show(ui, contents);
-    });
+    focus_ring(ui, &response, around, 12.0);
+    menu_below(&response.on_hover_cursor(CursorIcon::PointingHand), rect.width(), contents);
 }
 
 /// A track in a menu: its name, and below it what it is made of.
@@ -597,7 +694,7 @@ pub fn strip(ui: &mut Ui, id: &str, count: usize, size: Vec2, mut add: impl FnMu
         let center = pos2(x.clamp(area.left() + 26.0, area.right() - 26.0), area.top() + 8.0 + (size.y - 56.0) / 2.0);
         let rect = Rect::from_center_size(center, Vec2::splat(44.0));
         let arrow = ui.interact(rect, id.with(("arrow", forward)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let fill = if arrow.hovered() { Color32::WHITE } else { Color32::from_rgb(58, 58, 61) };
+        let fill = if arrow.hovered() { Color32::WHITE } else { Color32::from_rgba_unmultiplied(58, 58, 61, 236) };
         let glyph = if arrow.hovered() { Color32::BLACK } else { TEXT };
         ui.painter().add(Shadow { offset: [0, 3], blur: 14, spread: 0, color: black(0.5 * shown) }.as_shape(rect, 22.0));
         ui.painter().circle_filled(center, 22.0, fill.gamma_multiply(shown));
@@ -617,6 +714,43 @@ pub fn strip(ui: &mut Ui, id: &str, count: usize, size: Vec2, mut add: impl FnMu
         d.insert_temp(id, target);
         d.insert_temp(id.with("at"), offset);
     });
+}
+
+/// Faces in circles, with a name and something below it.
+pub fn faces(ui: &mut Ui, cx: &mut Cx, title: &str, people: &[(&str, &str, String, Option<ImageRef>)]) {
+    if people.is_empty() {
+        return;
+    }
+    const SIZE: Vec2 = vec2(112.0, 180.0);
+    section_title(ui, title);
+    ui.add_space(4.0);
+    strip(ui, title, people.len(), SIZE, |ui, i| {
+        let (id, name, role, image) = &people[i];
+        let (rect, response) = ui.allocate_exact_size(SIZE, Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
+        let lift = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.15);
+        let face = Rect::from_min_size(rect.min, Vec2::splat(SIZE.x)).expand(2.0 * lift);
+        portrait(ui, cx, image.as_ref(), face);
+        ui.painter().circle_stroke(face.center(), face.width() / 2.0, Stroke::new(1.0 + 1.5 * lift, white(0.08 + 0.85 * lift)));
+        for (text, weight, size, color, y) in [(*name, Weight::Medium, 13.5, TEXT, 122.0), (role.as_str(), Weight::Regular, 12.5, white(0.6), 142.0)] {
+            let line = layout(ui, text, weight, size, color, SIZE.x + 6.0, 1);
+            ui.painter().galley(pos2(rect.center().x - line.size().x / 2.0, rect.top() + y), line, color);
+        }
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            cx.actions.push(Action::Person { id: (*id).into(), name: (*name).into() });
+        }
+    });
+    ui.add_space(20.0);
+}
+
+pub fn portrait(ui: &Ui, cx: &Cx, image: Option<&ImageRef>, face: Rect) {
+    ui.painter().circle_filled(face.center(), face.width() / 2.0, SURFACE_HIGH);
+    if !picture(ui, cx, image, face, face.width() / 2.0, 0.15, 1.0) && image.is_none() {
+        ui.painter().text(face.center(), Align2::CENTER_CENTER, icon::USER, Weight::Line.font(face.width() * 0.33), FAINT);
+    }
 }
 
 // ---- Messages ----
@@ -674,7 +808,9 @@ mod tests {
         assert_eq!(clock(3_723_000), "1:02:03");
         assert_eq!(clock(-5), "0:00");
         assert_eq!(date("2019-03-12T00:00:00.0000000Z").as_deref(), Some("12 Mar 2019"));
-        assert_eq!(date("2019-13-12"), None);
+        assert_eq!(date("1965-04-03T22:00:00.0000000Z").as_deref(), Some("4 Apr 1965"));
+        assert_eq!(date("2012-10-10T07:00:00Z").as_deref(), Some("10 Oct 2012"));
+        assert_eq!(date("2019-13-12T00:00:00Z"), None);
         assert_eq!(date("soon"), None);
         assert_eq!(duration(5_400_000), "1 h 30 min");
         assert_eq!(duration(7_200_000), "2 h");

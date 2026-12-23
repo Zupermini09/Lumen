@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, OpenUrl, ScrollArea, Sense, Ui, pos2, vec2};
 
+use super::player::key_table;
 use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
@@ -68,6 +69,7 @@ impl Page for SettingsPage {
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> f32 {
         let before = cx.settings.clone();
+        glow(ui, cx);
         let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(NAV_HEIGHT + 20.0);
             let page = ui.available_width();
@@ -76,7 +78,7 @@ impl Page for SettingsPage {
                 ui.add_space((page - width) / 2.0);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    label(ui, "Settings", Weight::Bold, 30.0, TEXT, 1);
+                    label(ui, "Settings", Weight::Bold, 34.0, TEXT, 1);
                     self.contents(ui, cx);
                 });
             });
@@ -216,6 +218,13 @@ impl SettingsPage {
             }
         }
 
+        group(ui, "Keys while watching", |ui| {
+            ui.add_space(14.0);
+            let columns = if ui.available_width() > 560.0 { 2 } else { 1 };
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| key_table(ui, columns));
+            ui.add_space(14.0);
+        });
+
         let server = cx.settings.server.clone().unwrap_or_default();
         group(ui, "Account", |ui| {
             line(ui, &server.user_name, &format!("{}, {}", server.name, cx.client.host()), |ui| {
@@ -239,17 +248,17 @@ fn group(ui: &mut Ui, title: &str, lines: impl FnOnce(&mut Ui)) {
     ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.add_space(INSET);
-        label(ui, title, Weight::Semibold, 14.0, DIM, 1);
+        label(ui, title, Weight::Semibold, 14.0, white(0.66), 1);
     });
     ui.add_space(8.0);
-    egui::Frame::new().fill(SURFACE).corner_radius(10.0).show(ui, |ui| {
+    egui::Frame::new().fill(white(0.08)).corner_radius(24.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         lines(ui);
     });
 }
 
-const INSET: f32 = 16.0;
+const INSET: f32 = 20.0;
 
 fn line(ui: &mut Ui, title: &str, text: &str, control: impl FnOnce(&mut Ui)) {
     let width = ui.available_width();
@@ -257,7 +266,7 @@ fn line(ui: &mut Ui, title: &str, text: &str, control: impl FnOnce(&mut Ui)) {
     let bare = text.is_empty();
     let text = layout(ui, text, Weight::Regular, 13.0, DIM, width - 220.0, 4);
     let text_height = if bare { 0.0 } else { text.size().y };
-    let height = (title.size().y + text_height + 20.0).max(46.0);
+    let height = (title.size().y + text_height + 24.0).max(54.0);
     let first = ui.cursor().top() <= ui.max_rect().top() + 1.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let rect = rect.shrink2(vec2(INSET, 0.0));

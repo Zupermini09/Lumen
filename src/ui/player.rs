@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 
+use super::images::width_step;
 use super::settings::QUALITIES;
 use super::theme::*;
 use super::widgets::*;
@@ -17,13 +18,47 @@ use crate::config::{Settings, SkipMode};
 use crate::jellyfin::playback::Reporter;
 use crate::jellyfin::{Item, TICKS_PER_MS, Track};
 use crate::player::render;
-use crate::session::{Failure, Session, same_language};
+use crate::session::{EngineAdvice, Failure, Session, same_language};
 
 const HIDE_AFTER: Duration = Duration::from_millis(2600);
 const COUNTDOWN: f32 = 10.0;
-const PANEL: Color32 = Color32::from_rgb(26, 26, 28);
+/// The buttons at the bottom, the time line above them, and the space below.
+const ROW: f32 = 60.0;
+const LINE: f32 = 44.0;
+const EDGE: f32 = 22.0;
+/// Below this width the big buttons sit in the middle of the picture, as on a phone.
+const NARROW: f32 = 720.0;
 /// A line in the list of episodes.
 const EPISODE: f32 = 68.0;
+
+/// What the keyboard does here.
+pub const KEYS: &[(&str, &str)] = &[
+    ("Space, K", "Pause"),
+    ("← →", "Skip back, forward"),
+    ("J, L", "30 seconds back, forward"),
+    ("PgUp, PgDn", "Chapter before, after"),
+    ("N", "Next episode"),
+    ("Enter", "Skip intro, play next"),
+    ("↑ ↓, wheel", "Volume"),
+    ("M", "Sound off, on"),
+    ("[ ]", "Slower, faster"),
+    ("F, double click", "Full screen"),
+    ("S, C", "Next subtitles"),
+    ("G, H", "Subtitles earlier, later"),
+    ("Shift G, H", "Sound earlier, later"),
+    ("T, A", "Sound and subtitles"),
+    ("Q", "Quality and speed"),
+    ("X", "Chapters"),
+    ("E", "Episodes"),
+    ("?, F1", "These keys"),
+    ("Esc", "Close menu, then video"),
+    ("Backspace", "Close the video"),
+];
+
+/// Where the picture made for the glass is kept.
+pub fn soft_video() -> egui::Id {
+    egui::Id::unique("soft video")
+}
 
 #[allow(clippy::large_enum_variant)]
 pub enum Exit {
@@ -37,6 +72,7 @@ enum Panel {
     Options,
     Chapters,
     Episodes,
+    Keys,
 }
 
 pub struct PlayerPage {
@@ -64,6 +100,12 @@ pub struct PlayerPage {
     episodes: Loader<Vec<Item>>,
     /// Scrolled, but not yet enough to change the volume.
     wheel: f32,
+    /// What the glass lets through.
+    behind: Option<Behind>,
+    /// Enter was pressed: take what is on offer.
+    accept: bool,
+    /// Nothing to see since.
+    waiting: Option<Instant>,
 }
 
 impl PlayerPage {
@@ -93,6 +135,9 @@ impl PlayerPage {
             season: None,
             episodes: Loader::default(),
             wheel: 0.0,
+            behind: None,
+            accept: false,
+            waiting: None,
         }
     }
 
@@ -156,18 +201,20 @@ impl PlayerPage {
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
 
         if let Some(failure) = self.session.failure().cloned() {
-            return self.failure(ui, &failure);
+            return self.failure(ui, cx, &failure);
         }
         if let Some((sink, plan)) = self.session.picture() {
             let shape = plan.source.video().and_then(|v| v.aspect_ratio.as_deref()).and_then(ratio);
             let pixels = (plan.hint.width > 0).then(|| plan.hint.width as f32 / plan.hint.height.max(1) as f32);
             let aspect = shape.or(pixels).unwrap_or(16.0 / 9.0);
-            render::paint(ui.painter(), area, sink, plan.hint, aspect);
+            let rect = render::paint(ui.painter(), area, sink, plan.hint, aspect);
+            let soft = ui.data(|d| d.get_temp::<egui::TextureId>(soft_video()));
+            self.behind = Some(Behind { rect, layers: Vec::new(), dim: false, video: soft });
         }
         if self.session.item.is_audio() || self.session.picture().is_none() {
             // Something to look at while it opens.
             let item = self.session.item.clone();
-            picture(ui, cx, item.backdrop().or_else(|| item.wide()).or_else(|| item.poster()).as_ref(), area, 0.0, 0.3, 0.32);
+            self.behind = self.art(ui, cx, &item, area, self.session.item.is_audio());
         }
 
         let screen = ui.interact(area, ui.scope_id().with("screen"), Sense::click());
@@ -177,7 +224,7 @@ impl PlayerPage {
         if screen.double_clicked() {
             self.set_fullscreen(ui, !self.fullscreen);
         }
-        if let Some(exit) = self.keys(ui) {
+        if let Some(exit) = self.keys(ui, cx) {
             return Some(exit);
         }
         if screen.hovered() && self.panel.is_none() {
@@ -196,7 +243,7 @@ impl PlayerPage {
             }
             self.pointer = pointer;
         }
-        let over_controls = pointer.is_some_and(|p| area.contains(p) && p.y > area.bottom() - 120.0);
+        let over_controls = pointer.is_some_and(|p| area.contains(p) && p.y > area.bottom() - (EDGE + ROW + LINE + 30.0));
         let busy = over_controls || self.panel.is_some() || self.scrub.is_some() || self.session.paused() || self.session.picture().is_none() || self.session.item.is_audio();
         let shown = busy || self.active.elapsed() < HIDE_AFTER;
         let alpha = ui.ctx().animate_bool_with_time(ui.scope_id().with("controls"), shown, 0.2);
@@ -206,7 +253,7 @@ impl PlayerPage {
             soon(ui, (HIDE_AFTER.saturating_sub(self.active.elapsed()).as_millis() as u64) + 20);
         }
 
-        self.middle(ui, area);
+        self.middle(ui, cx, area, alpha);
         let mut exit = None;
         if alpha > 0.0 {
             let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt("overlay"));
@@ -219,6 +266,7 @@ impl PlayerPage {
         if let Some(e) = self.skips(ui, cx, area, alpha) {
             exit = Some(e);
         }
+        self.accept = false;
         if self.session.finished() && exit.is_none() {
             exit = match self.next.get().and_then(|n| n.clone()) {
                 Some(next) if self.settings.autoplay_next && !self.stay => Some(Exit::Play(next)),
@@ -232,6 +280,51 @@ impl PlayerPage {
         exit
     }
 
+    /// The picture that belongs to a title: out of focus, or sharp with a cover in front of it for music.
+    fn art(&self, ui: &Ui, cx: &Cx, item: &Item, area: Rect, cover: bool) -> Option<Behind> {
+        let image = item.backdrop().or_else(|| item.wide()).or_else(|| item.poster())?;
+        let url = cx.client.image_url(&image, width_step(area.width() * ui.ctx().pixels_per_point()).min(2160));
+        picture_url(ui, cx, &url, area, 0.0, 0.2, 1.0);
+        soft_picture(ui, &cx.images, &url, area, area, 0.0, if cover { 1.0 } else { 0.0 });
+        ui.painter().rect_filled(area, 0.0, black(0.5));
+        if cover {
+            let side = (area.width().min(area.height()) * 0.42).min(460.0);
+            let rect = Rect::from_center_size(area.center() - vec2(0.0, 60.0), Vec2::splat(side));
+            picture(ui, cx, item.poster().or_else(|| item.wide()).as_ref(), rect, CARD_RADIUS, 0.5, 1.0);
+        }
+        Some(Behind::art(area, vec![(url, 1.0)]))
+    }
+
+    fn next_episode(&mut self) -> Option<Item> {
+        self.next.get().and_then(|n| n.clone())
+    }
+
+    fn open(&mut self, cx: &Cx, panel: Panel) {
+        let there = match panel {
+            Panel::Chapters => self.full.get().is_some_and(|i| i.chapters.len() > 1),
+            Panel::Episodes => self.session.item.is("Episode") && self.session.item.series_id.is_some(),
+            _ => true,
+        };
+        let open = self.panel == Some(panel);
+        self.panel = (there && !open).then_some(panel);
+        if self.panel == Some(Panel::Episodes) {
+            self.load_episodes(cx);
+        }
+    }
+
+    /// To the chapter before or after this one.
+    fn chapter(&mut self, forward: bool) {
+        let now = self.session.position_ms();
+        let Some(full) = self.full.get() else { return };
+        let mut starts = full.chapters.iter().map(|c| (c.start_position_ticks / TICKS_PER_MS, c.name.clone().unwrap_or_default()));
+        // Going back shortly after a chapter began means the one before it.
+        let goal = if forward { starts.find(|(start, _)| *start > now + 500) } else { starts.rfind(|(start, _)| *start < now - 3000) };
+        if let Some((start, name)) = goal {
+            self.session.seek(start);
+            self.session.say(name);
+        }
+    }
+
     fn keep_awake(&mut self) {
         let playing = self.session.picture().is_some() && !self.session.paused();
         if playing && self.awake.is_none() {
@@ -241,7 +334,15 @@ impl PlayerPage {
         }
     }
 
-    fn keys(&mut self, ui: &mut Ui) -> Option<Exit> {
+    fn keys(&mut self, ui: &mut Ui, cx: &Cx) -> Option<Exit> {
+        // Shifted ones first: the plain ones below do not mind Shift.
+        for (key, by) in [(Key::G, -100), (Key::H, 100)] {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key)) {
+                let delay = self.session.audio_delay_ms + by;
+                self.session.set_audio_delay(delay);
+                self.session.say(format!("Sound {:+.1} s", delay as f32 / 1000.0));
+            }
+        }
         let pressed = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         let step = self.settings.skip_seconds as i64;
         if pressed(Key::Space) || pressed(Key::K) {
@@ -290,13 +391,38 @@ impl PlayerPage {
                 self.session.say(format!("Speed {rate}×"));
             }
         }
+        if pressed(Key::PageUp) {
+            self.chapter(false);
+        }
+        if pressed(Key::PageDown) {
+            self.chapter(true);
+        }
+        let menus = [
+            (Key::T, Panel::Tracks),
+            (Key::A, Panel::Tracks),
+            (Key::Q, Panel::Options),
+            (Key::X, Panel::Chapters),
+            (Key::E, Panel::Episodes),
+            (Key::Questionmark, Panel::Keys),
+            (Key::F1, Panel::Keys),
+        ];
+        for (key, panel) in menus {
+            if pressed(key) {
+                self.open(cx, panel);
+            }
+        }
+        if pressed(Key::Enter) {
+            self.accept = true;
+        }
         if pressed(Key::N)
-            && let Some(next) = self.next.get().and_then(|n| n.clone())
+            && let Some(next) = self.next_episode()
         {
             return Some(Exit::Play(next));
         }
         if pressed(Key::Escape) {
             if self.panel.take().is_some() {
+            } else if self.countdown.is_some() && !self.stay {
+                self.stay = true;
             } else if self.fullscreen {
                 self.set_fullscreen(ui, false);
             } else {
@@ -320,22 +446,38 @@ impl PlayerPage {
     }
 
     /// Waiting, short signs, and messages.
-    fn middle(&mut self, ui: &mut Ui, area: Rect) {
+    fn middle(&mut self, ui: &mut Ui, cx: &Cx, area: Rect, controls: f32) {
+        let behind = self.behind.as_ref();
+        // On a narrow screen the buttons are here.
+        let taken = area.width() < NARROW && controls > 0.0;
         if self.session.waiting() {
-            spinner(ui, area.center(), 26.0);
-        } else if let Some((glyph, at)) = &self.flash {
-            let t = at.elapsed().as_secs_f32() / 0.5;
-            if t < 1.0 {
-                let fade = 1.0 - t * t;
-                ui.painter().circle_filled(area.center(), 40.0 + 10.0 * t, black(0.5 * fade));
-                ui.painter().text(area.center(), Align2::CENTER_CENTER, glyph, Weight::Icon.font(36.0), white(fade));
-                ui.ctx().request_repaint();
+            let since = *self.waiting.get_or_insert_with(Instant::now);
+            spinner(ui, area.center(), if taken { 40.0 } else { 24.0 });
+            // When it takes long, say what it is waiting for.
+            if let Some((engine, converted)) = self.session.opening().filter(|_| since.elapsed().as_secs() >= 4) {
+                let text = if converted { "The server is converting this video".to_owned() } else { format!("Opening with {}", engine.name()) };
+                let galley = layout(ui, &text, Weight::Medium, 15.0, white(0.8), area.width() - 60.0, 1);
+                ui.painter().galley(pos2(area.center().x - galley.size().x / 2.0, area.center().y + 58.0), galley, TEXT);
+            }
+        } else {
+            self.waiting = None;
+            if let Some((glyph, at)) = self.flash.as_ref().filter(|_| !taken) {
+                let t = at.elapsed().as_secs_f32() / 0.6;
+                if t < 1.0 {
+                    let fade = 1.0 - t * t;
+                    let mut child = ui.new_child(UiBuilder::new().max_rect(area));
+                    child.multiply_opacity(fade);
+                    let circle = Rect::from_center_size(area.center(), Vec2::splat(88.0 + 12.0 * t));
+                    glass(&child, &cx.images, behind, circle, circle.width() / 2.0);
+                    child.painter().text(area.center(), Align2::CENTER_CENTER, glyph, Weight::Icon.font(36.0), TEXT);
+                    ui.ctx().request_repaint();
+                }
             }
         }
         if let Some(notice) = self.session.notice() {
-            let galley = layout(ui, notice, Weight::Medium, 15.0, TEXT, area.width() - 80.0, 1);
-            let rect = Rect::from_center_size(pos2(area.center().x, area.top() + 96.0), galley.size() + vec2(32.0, 18.0));
-            ui.painter().rect_filled(rect, rect.height() / 2.0, black(0.7));
+            let galley = layout(ui, notice, Weight::Medium, 15.0, TEXT, area.width() - 100.0, 1);
+            let rect = Rect::from_center_size(pos2(area.center().x, area.top() + 96.0), galley.size() + vec2(40.0, 20.0));
+            thick_glass(ui, &cx.images, behind, rect, rect.height() / 2.0);
             ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
             soon(ui, 300);
         }
@@ -343,122 +485,142 @@ impl PlayerPage {
 
     fn controls(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect) -> Option<Exit> {
         let mut exit = None;
-        let top = Rect::from_min_size(area.min, vec2(area.width(), 130.0));
-        gradient(ui.painter(), top, black(0.7), black(0.0), false);
-        let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 300.0), area.max);
-        gradient(ui.painter(), bottom, black(0.0), black(0.92), false);
-        let side = margin(area.width()).min(48.0);
+        let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 340.0), area.max);
+        gradient(ui.painter(), bottom, black(0.0), black(0.62), false);
+        let side = margin(area.width()).min(40.0);
 
-        // Top: back, and what this is.
         window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
         let mac_inset = if cfg!(target_os = "macos") && !self.fullscreen { 34.0 } else { 0.0 };
-        let back = Rect::from_min_size(pos2(area.left() + side - 8.0, area.top() + 18.0 + mac_inset), Vec2::splat(44.0));
-        if at(ui, back, |ui| icon_button(ui, icon::ARROW_LEFT, 44.0, "Back (Esc)", false, false)).clicked() {
+        let back = Rect::from_min_size(pos2(area.left() + side, area.top() + EDGE + mac_inset), Vec2::splat(48.0));
+        if self.round(ui, cx, back, icon::CARET_LEFT, "Back (Esc)", false).clicked() {
             exit = self.close(ui);
         }
 
-        // Bottom, from the edge up: buttons, the time line, the title.
-        let y = area.bottom() - 18.0 - 60.0;
-        let buttons = Rect::from_min_max(pos2(area.left() + side - 10.0, y), pos2(area.right() - side + 10.0, y + 60.0));
-        let line = Rect::from_min_max(pos2(area.left() + side, y - 36.0), pos2(area.right() - side, y - 6.0));
+        // From the edge up: buttons, the time line, the title.
+        let y = area.bottom() - EDGE - ROW;
+        let buttons = Rect::from_min_max(pos2(area.left() + side, y), pos2(area.right() - side, y + ROW));
+        let line = Rect::from_min_max(pos2(buttons.left(), y - 10.0 - LINE), pos2(buttons.right(), y - 10.0));
         // A click that just misses a button should not pause.
         ui.interact(Rect::from_min_max(pos2(area.left(), line.top()), area.max), ui.scope_id().with("strip"), Sense::click());
-        if let Some(e) = self.buttons(ui, cx, buttons) {
+        if let Some(e) = self.buttons(ui, cx, area, buttons) {
             exit = Some(e);
         }
-        self.time_line(ui, cx, line);
+        glass(ui, &cx.images, self.behind.as_ref(), line, LINE / 2.0);
+        self.time_line(ui, cx, line.shrink2(vec2(18.0, 0.0)));
 
         let item = self.session.item.clone();
         let mut title_y = line.top() - 14.0;
         let left_ms = self.session.length_ms() - self.session.position_ms();
+        let left = line.left() + 4.0;
         if self.panel.is_none() && self.session.picture().is_some() && left_ms > 0 {
             let end = chrono::Local::now() + chrono::Duration::milliseconds((left_ms as f32 / self.session.rate) as i64);
-            let galley = layout(ui, &format!("Ends at {}", end.format("%H:%M")), Weight::Regular, 14.0, white(0.75), 200.0, 1);
-            ui.painter().galley(pos2(line.right() - galley.size().x, title_y - galley.size().y), galley, TEXT);
+            let galley = layout(ui, &format!("Ends at {}", end.format("%H:%M")), Weight::Medium, 14.0, white(0.8), 200.0, 1);
+            ui.painter().galley(pos2(line.right() - 4.0 - galley.size().x, title_y - galley.size().y), galley, TEXT);
         }
         if item.is("Episode") {
-            let galley = layout(ui, &item.subtitle(), Weight::Regular, 16.0, white(0.8), area.width() * 0.6, 1);
+            let galley = layout(ui, &item.subtitle(), Weight::Medium, 15.5, white(0.8), area.width() * 0.6, 1);
             title_y -= galley.size().y;
-            ui.painter().galley(pos2(line.left(), title_y), galley, TEXT);
+            ui.painter().galley(pos2(left, title_y), galley, TEXT);
             title_y -= 2.0;
         }
-        let galley = layout(ui, item.headline(), Weight::Semibold, 25.0, TEXT, area.width() * 0.6, 1);
-        ui.painter().galley(pos2(line.left(), title_y - galley.size().y), galley, TEXT);
+        let galley = layout(ui, item.headline(), Weight::Bold, 27.0, TEXT, area.width() * 0.6, 1);
+        ui.painter().galley(pos2(left, title_y - galley.size().y), galley, TEXT);
 
         if let Some(panel) = self.panel
-            && let Some(episode) = self.show_panel(ui, cx, panel, area, y - 54.0, side)
+            && let Some(episode) = self.show_panel(ui, cx, panel, area, line.top() - 14.0, side)
         {
             exit = Some(Exit::Play(episode));
         }
         exit
     }
 
-    fn buttons(&mut self, ui: &mut Ui, cx: &mut Cx, rect: Rect) -> Option<Exit> {
+    /// A round button of its own piece of glass.
+    fn round(&self, ui: &mut Ui, cx: &Cx, rect: Rect, glyph: &str, name: &str, filled: bool) -> egui::Response {
+        glass(ui, &cx.images, self.behind.as_ref(), rect, rect.width() / 2.0);
+        at(ui, rect, |ui| player_button(ui, glyph, rect.width(), name, filled))
+    }
+
+    fn buttons(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect, rect: Rect) -> Option<Exit> {
+        const SMALL: f32 = 48.0;
+        const GAP: f32 = 12.0;
         let mut exit = None;
         let step = self.settings.skip_seconds as i64;
-        at(ui, rect, |ui| {
-            ui.horizontal_centered(|ui| self.volume_control(ui));
-        });
-        // In the middle, where the thumb of a remote would look for them. Play stays put with or without a next episode.
-        let transport = Rect::from_center_size(rect.center(), vec2(60.0 + 3.0 * (44.0 + 10.0) + 54.0, 60.0));
-        at(ui, transport, |ui| {
+        let narrow = area.width() < NARROW;
+        let y = rect.center().y;
+
+        let volume = Rect::from_min_size(pos2(rect.left(), y - SMALL / 2.0), vec2(if area.width() < 860.0 { SMALL } else { 162.0 }, SMALL));
+        glass(ui, &cx.images, self.behind.as_ref(), volume, SMALL / 2.0);
+        at(ui, volume, |ui| ui.horizontal_centered(|ui| self.volume_control(ui, volume.width() > SMALL)));
+
+        // Play stays put with or without a next episode.
+        let middle = if narrow { area.center() } else { rect.center() };
+        let place = |by: f32, size: f32| Rect::from_center_size(middle + vec2(by, 0.0), Vec2::splat(size));
+        let (glyph, name) = if self.session.paused() { (icon::PLAY, "Play (Space)") } else { (icon::PAUSE, "Pause (Space)") };
+        if !(narrow && self.session.waiting()) && self.round(ui, cx, place(0.0, ROW), glyph, name, true).clicked() {
+            self.pause();
+        }
+        let next_to = (ROW + SMALL) / 2.0 + GAP;
+        for (by, glyph, name) in [(-1, icon::ARROW_COUNTER_CLOCKWISE, format!("{step} seconds back (←)")), (1, icon::ARROW_CLOCKWISE, format!("{step} seconds forward (→)"))] {
+            let place = place(next_to * by as f32, SMALL);
+            let response = self.round(ui, cx, place, "", &name, false);
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(29.0), TEXT);
+            ui.painter().text(place.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, step, Weight::Bold.font(9.0), TEXT);
+            if response.clicked() {
+                self.step(step * by);
+            }
+        }
+        if let Some(next) = self.next_episode()
+            && self.round(ui, cx, place(next_to + SMALL + GAP, SMALL), icon::SKIP_FORWARD, &format!("Next: {}", next.subtitle()), true).clicked()
+        {
+            exit = Some(Exit::Play(next));
+        }
+
+        let (glyph, name) = if self.fullscreen { (icon::CORNERS_IN, "Leave full screen (F)") } else { (icon::CORNERS_OUT, "Full screen (F)") };
+        let mut panels = Vec::new();
+        if self.session.item.is("Episode") && self.session.item.series_id.is_some() {
+            panels.push((Panel::Episodes, icon::STACK, "Episodes (E)"));
+        }
+        if self.full.get().is_some_and(|i| i.chapters.len() > 1) {
+            panels.push((Panel::Chapters, icon::BOOKMARK_SIMPLE, "Chapters (X)"));
+        }
+        panels.push((Panel::Tracks, icon::SUBTITLES, "Sound and subtitles (T)"));
+        panels.push((Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed (Q)"));
+        let width = (panels.len() + 1) as f32 * 42.0 + 10.0;
+        let group = Rect::from_min_size(pos2(rect.right() - width, y - SMALL / 2.0), vec2(width, SMALL));
+        glass(ui, &cx.images, self.behind.as_ref(), group, SMALL / 2.0);
+        at(ui, group.shrink(5.0), |ui| {
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.add_space(54.0);
-                if skip_button(ui, icon::ARROW_COUNTER_CLOCKWISE, step, &format!("{step} seconds back (←)")).clicked() {
-                    self.step(-step);
-                }
-                let (glyph, name) = if self.session.paused() { (icon::PLAY, "Play (Space)") } else { (icon::PAUSE, "Pause (Space)") };
-                if player_button(ui, glyph, 60.0, name, true).clicked() {
-                    self.pause();
-                }
-                if skip_button(ui, icon::ARROW_CLOCKWISE, step, &format!("{step} seconds forward (→)")).clicked() {
-                    self.step(step);
-                }
-                if let Some(next) = self.next.get().and_then(|n| n.clone())
-                    && player_button(ui, icon::SKIP_FORWARD, 44.0, &format!("Next: {}", next.subtitle()), true).clicked()
-                {
-                    exit = Some(Exit::Play(next));
-                }
-            });
-        });
-        at(ui, rect, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (glyph, name) = if self.fullscreen { (icon::CORNERS_IN, "Leave full screen (F)") } else { (icon::CORNERS_OUT, "Full screen (F)") };
-                if player_button(ui, glyph, 44.0, name, false).clicked() {
-                    self.set_fullscreen(ui, !self.fullscreen);
-                }
-                let mut panels = vec![(Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed"), (Panel::Tracks, icon::SUBTITLES, "Sound and subtitles")];
-                if self.full.get().is_some_and(|i| i.chapters.len() > 1) {
-                    panels.push((Panel::Chapters, icon::BOOKMARK_SIMPLE, "Chapters"));
-                }
-                if self.session.item.is("Episode") && self.session.item.series_id.is_some() {
-                    panels.push((Panel::Episodes, icon::STACK, "Episodes"));
-                }
+                ui.spacing_mut().item_spacing.x = 4.0;
                 for (panel, glyph, name) in panels {
                     let open = self.panel == Some(panel);
-                    if player_button(ui, glyph, 44.0, name, open).clicked() {
-                        self.panel = if open { None } else { Some(panel) };
-                        if panel == Panel::Episodes && !open {
-                            self.load_episodes(cx);
-                        }
+                    if open {
+                        ui.painter().circle_filled(ui.cursor().left_center() + vec2(19.0, 0.0), 19.0, white(0.22));
                     }
+                    if player_button(ui, glyph, 38.0, name, open).clicked() {
+                        self.open(cx, panel);
+                    }
+                }
+                if player_button(ui, glyph, 38.0, name, false).clicked() {
+                    self.set_fullscreen(ui, !self.fullscreen);
                 }
             });
         });
         exit
     }
 
-    fn volume_control(&mut self, ui: &mut Ui) {
+    fn volume_control(&mut self, ui: &mut Ui, whole: bool) {
+        ui.spacing_mut().item_spacing.x = 0.0;
         let (volume, muted) = (self.session.volume, self.session.muted);
         let glyph = match volume {
             _ if muted || volume == 0 => icon::SPEAKER_SLASH,
             1..50 => icon::SPEAKER_LOW,
             _ => icon::SPEAKER_HIGH,
         };
-        if player_button(ui, glyph, 44.0, "Sound (M)", true).clicked() {
+        if player_button(ui, glyph, 48.0, "Sound (M)", true).clicked() {
             self.session.set_volume(volume, !muted);
+        }
+        if !whole {
+            return;
         }
         let (rect, response) = ui.allocate_exact_size(vec2(96.0, 44.0), Sense::click_and_drag());
         let track = Rect::from_center_size(rect.center(), vec2(88.0, 4.0));
@@ -533,10 +695,10 @@ impl PlayerPage {
         let x = track.left() + track.width() * position;
         let mut y = track.top() - 14.0;
         let galley = layout(ui, &text, Weight::Medium, 13.5, TEXT, 260.0, 1);
-        let label = galley.size() + vec2(18.0, 8.0);
+        let label = galley.size() + vec2(24.0, 10.0);
         let keep = |center: f32, width: f32| center.clamp(track.left() - 40.0 + width / 2.0, track.right() + 40.0 - width / 2.0);
         let rect = Rect::from_min_size(pos2(keep(x, label.x) - label.x / 2.0, y - label.y), label);
-        ui.painter().rect_filled(rect, 7.0, Color32::from_rgba_unmultiplied(28, 28, 30, 235));
+        thick_glass(ui, &cx.images, self.behind.as_ref(), rect, rect.height() / 2.0);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
         y = rect.top() - 6.0;
         if let Some((url, info, tile)) = sheet
@@ -550,8 +712,8 @@ impl PlayerPage {
                 pos2(column as f32 * info.width as f32 / whole.x, line as f32 * info.height as f32 / whole.y),
                 vec2(info.width as f32 / whole.x, info.height as f32 / whole.y),
             );
-            ui.painter().add(RectShape::filled(rect, 8.0, Color32::WHITE).with_texture(texture.id(), uv));
-            ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, white(0.25)), egui::StrokeKind::Outside);
+            ui.painter().add(RectShape::filled(rect, 14.0, Color32::WHITE).with_texture(texture.id(), uv));
+            ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, white(0.25)), egui::StrokeKind::Outside);
         }
     }
 
@@ -587,6 +749,7 @@ impl PlayerPage {
             (Panel::Tracks, None) => (540.0, 100.0),
             (Panel::Chapters, _) => (330.0, self.full.get().map_or(1, |i| i.chapters.len()) as f32 * 36.0),
             (Panel::Options, _) => (430.0, 6.0 * 36.0 + 40.0),
+            (Panel::Keys, _) => (640.0, KEYS.len().div_ceil(2) as f32 * 27.0 + 6.0),
             (Panel::Episodes, _) => (420.0, self.episodes.get().map_or(4, |e| e.len().max(1)) as f32 * EPISODE + 10.0),
         };
         let width = width.min(area.width() - side * 2.0);
@@ -594,8 +757,7 @@ impl PlayerPage {
         let rect = Rect::from_min_size(pos2(area.right() - side - width, bottom - height), vec2(width, height));
         // Catches clicks that would pause the video.
         ui.interact(rect, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 14.0, PANEL);
-        ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, white(0.09)), egui::StrokeKind::Inside);
+        thick_glass(ui, &cx.images, self.behind.as_ref(), rect, 26.0);
         let inside = rect.shrink2(vec2(10.0, 14.0));
         match panel {
             Panel::Chapters => {
@@ -614,6 +776,7 @@ impl PlayerPage {
                 });
             }
             Panel::Episodes => return self.episode_panel(ui, cx, inside),
+            Panel::Keys => self.column(ui, inside, "Keys", |ui, _| key_table(ui, 2)),
             Panel::Tracks => {
                 let source = self.session.source()?;
                 let (mut sounds, mut subtitles) = (source.tracks("Audio"), source.tracks("Subtitle"));
@@ -716,7 +879,7 @@ impl PlayerPage {
         let season = self.season.clone();
         at(ui, list, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let output = egui::ScrollArea::vertical().id_salt(("episodes", &season)).auto_shrink(false).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("episodes", &season)).auto_shrink(false).show(ui, |ui| {
                 for episode in &episodes {
                     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), EPISODE), Sense::click());
                     let here = episode.id == current;
@@ -731,11 +894,11 @@ impl PlayerPage {
                     }
                     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, here, episode.subtitle()));
                     if response.hovered() {
-                        ui.painter().rect_filled(rect, 7.0, white(0.10));
+                ui.painter().rect_filled(rect, 14.0, white(0.10));
                     }
                     let still = Rect::from_min_size(rect.min + vec2(12.0, 7.0), vec2(96.0, 54.0));
-                    ui.painter().rect_filled(still, 5.0, SURFACE_HIGH);
-                    picture(ui, cx, episode.wide().as_ref(), still, 5.0, 0.4, if episode.user_data.played && !here { 0.55 } else { 1.0 });
+                    ui.painter().rect_filled(still, 10.0, SURFACE_HIGH);
+                    picture(ui, cx, episode.wide().as_ref(), still, 10.0, 0.4, if episode.user_data.played && !here { 0.55 } else { 1.0 });
                     if let Some(progress) = episode.progress().filter(|_| !here) {
                         progress_bar(ui.painter(), Rect::from_min_size(pos2(still.left() + 6.0, still.bottom() - 8.0), vec2(84.0, 3.0)), progress);
                     }
@@ -754,7 +917,6 @@ impl PlayerPage {
                     }
                 }
             });
-            fade_out(ui, &output, list);
         });
         play
     }
@@ -767,8 +929,7 @@ impl PlayerPage {
                 label(ui, title, Weight::Semibold, 14.0, DIM, 1);
             });
             ui.add_space(4.0);
-            let output = egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| add(ui, self));
-            fade_out(ui, &output, rect);
+            egui::ScrollArea::vertical().id_salt(title).auto_shrink(false).show(ui, |ui| add(ui, self));
         });
     }
 
@@ -778,7 +939,7 @@ impl PlayerPage {
             return None;
         }
         let side = margin(area.width()).min(48.0);
-        let bottom = area.bottom() - 48.0 - 130.0 * controls;
+        let bottom = area.bottom() - 40.0 - 140.0 * controls;
         let now = self.session.position_ms();
         let length = self.session.length_ms();
         let segment = self.session.segment().cloned();
@@ -795,7 +956,7 @@ impl PlayerPage {
                 self.countdown = Some(Instant::now());
             }
             let skip_now = credits && self.settings.skip_credits == SkipMode::Always;
-            if counting && (left <= 0.0 || skip_now) {
+            if self.accept || (counting && (left <= 0.0 || skip_now)) {
                 return Some(Exit::Play(next));
             }
             return self.next_card(ui, cx, &next, pos2(area.right() - side, bottom), counting.then_some(left / COUNTDOWN));
@@ -820,7 +981,7 @@ impl PlayerPage {
             SkipMode::Always => self.skipped != Some(end),
             SkipMode::Ask => {
                 let rect = Rect::from_min_size(pos2(area.right() - side - 150.0, bottom - 44.0), vec2(150.0, 44.0));
-                at(ui, rect, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| primary_button(ui, "", text).clicked()).inner)
+                self.accept || at(ui, rect, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| primary_button(ui, "", text).clicked()).inner)
             }
         };
         if skip {
@@ -834,10 +995,10 @@ impl PlayerPage {
         let size = vec2(420.0, 116.0);
         let rect = Rect::from_min_size(corner - size, size);
         ui.interact(rect, ui.scope_id().with("next card"), Sense::click());
-        ui.painter().rect_filled(rect, 14.0, Color32::from_rgba_unmultiplied(26, 26, 28, 244));
+        thick_glass(ui, &cx.images, self.behind.as_ref(), rect, 26.0);
         let still = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(170.0, 96.0));
-        ui.painter().rect_filled(still, 8.0, SURFACE_HIGH);
-        picture(ui, cx, next.wide().as_ref(), still, 8.0, 0.4, 1.0);
+        ui.painter().rect_filled(still, 16.0, SURFACE_HIGH);
+        picture(ui, cx, next.wide().as_ref(), still, 16.0, 0.4, 1.0);
         let x = still.right() + 16.0;
         let title = layout(ui, "Next episode", Weight::Regular, 13.0, DIM, 200.0, 1);
         ui.painter().galley(pos2(x, rect.top() + 12.0), title, DIM);
@@ -848,10 +1009,10 @@ impl PlayerPage {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (button, response) = ui.allocate_exact_size(vec2(112.0, 38.0), Sense::click());
-                ui.painter().rect_filled(button, 9.0, white(if left.is_some() { 0.35 } else { 1.0 }));
+                ui.painter().rect_filled(button, 19.0, white(if left.is_some() { 0.35 } else { 1.0 }));
                 if let Some(left) = left {
                     let filled = Rect::from_min_size(button.min, vec2(button.width() * (1.0 - left).clamp(0.0, 1.0), button.height()));
-                    ui.painter().with_clip_rect(filled).rect_filled(button, 9.0, Color32::WHITE);
+                    ui.painter().with_clip_rect(filled).rect_filled(button, 19.0, Color32::WHITE);
                     ui.ctx().request_repaint();
                 }
                 ui.painter().text(button.center(), Align2::CENTER_CENTER, "Play now", Weight::Semibold.font(14.5), Color32::BLACK);
@@ -867,10 +1028,14 @@ impl PlayerPage {
     }
 
     /// Nothing worked: say so in a way that helps.
-    fn failure(&mut self, ui: &mut Ui, failure: &Failure) -> Option<Exit> {
+    fn failure(&mut self, ui: &mut Ui, cx: &Cx, failure: &Failure) -> Option<Exit> {
         self.awake = None;
-        ui.painter().rect_filled(ui.max_rect(), 0.0, BACKGROUND);
         let area = ui.max_rect();
+        let item = self.session.item.clone();
+        if let Some(behind) = self.art(ui, cx, &item, area, false) {
+            soft_picture(ui, &cx.images, &behind.layers[0].0, area, area, 0.0, 1.0);
+            ui.painter().rect_filled(area, 0.0, black(0.72));
+        }
         window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
         let width = 600.0_f32.min(area.width() - 60.0);
         let mut exit = None;
@@ -887,15 +1052,9 @@ impl PlayerPage {
                 label(ui, &failure.message, Weight::Regular, 16.0, white(0.8), 12);
                 ui.add_space(24.0);
                 for advice in &failure.engines {
-                    egui::Frame::new().fill(SURFACE).corner_radius(12.0).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+                    egui::Frame::new().fill(white(0.09)).stroke(Stroke::new(1.0, white(0.10))).corner_radius(22.0).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        label(ui, &advice.problem, Weight::Semibold, 15.5, TEXT, 3);
-                        ui.add_space(3.0);
-                        label(ui, &advice.advice, Weight::Regular, 14.5, DIM, 6);
-                        ui.add_space(9.0);
-                        if link(ui, &format!("Download {}", advice.engine.name()), 14.5, TEXT).clicked() {
-                            ui.ctx().open_url(OpenUrl::new_tab(advice.engine.website()));
-                        }
+                        advise(ui, advice);
                     });
                     ui.add_space(10.0);
                 }
@@ -936,7 +1095,7 @@ fn player_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool) 
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.1);
     ui.painter().circle_filled(rect.center(), size / 2.0, white(0.16 * hover));
     let weight = if filled { Weight::Icon } else { Weight::Line };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, weight.font(size * 0.56), white(0.9 + 0.1 * hover));
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, weight.font(size * 0.5), white(0.9 + 0.1 * hover));
     // Keys belong to the video here, so no button keeps the focus.
     if response.has_focus() {
         response.surrender_focus();
@@ -944,21 +1103,62 @@ fn player_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool) 
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
 }
 
-/// A round arrow with the number of seconds in it.
-fn skip_button(ui: &mut Ui, glyph: &str, seconds: i64, name: &str) -> egui::Response {
-    let response = player_button(ui, "", 44.0, name, false);
-    let center = response.rect.center();
-    ui.painter().text(center, Align2::CENTER_CENTER, glyph, Weight::Line.font(31.0), TEXT);
-    ui.painter().text(center + vec2(0.0, 0.5), Align2::CENTER_CENTER, seconds, Weight::Bold.font(9.5), TEXT);
-    response
+/// All keys, in columns.
+pub fn key_table(ui: &mut Ui, columns: usize) {
+    const HEIGHT: f32 = 27.0;
+    let rows = KEYS.len().div_ceil(columns);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * HEIGHT), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, KEYS.iter().map(|(key, does)| format!("{key}: {does}")).collect::<Vec<_>>().join(". ")));
+    let width = rect.width() / columns as f32;
+    for (i, (key, does)) in KEYS.iter().enumerate() {
+        let corner = rect.min + vec2((i / rows) as f32 * width + 12.0, (i % rows) as f32 * HEIGHT + 3.0);
+        ui.painter().galley(corner, layout(ui, key, Weight::Medium, 13.5, TEXT, 110.0, 1), TEXT);
+        ui.painter().galley(corner + vec2(116.0, 0.0), layout(ui, does, Weight::Regular, 13.5, DIM, width - 134.0, 1), DIM);
+    }
 }
 
-/// Shows that a list goes on below its edge.
-fn fade_out<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, rect: Rect) {
-    let rest = output.content_size.y - output.inner_rect.height() - output.state.clamped_offset().y;
-    let strength = (rest / 40.0).clamp(0.0, 1.0);
-    let edge = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), pos2(rect.right() - 8.0, rect.bottom()));
-    gradient(ui.painter(), edge, PANEL.gamma_multiply(0.0), PANEL.gamma_multiply(strength), false);
+/// What is wrong with a player, and what to do about it.
+fn advise(ui: &mut Ui, advice: &EngineAdvice) {
+    label(ui, &advice.problem, Weight::Semibold, 16.5, TEXT, 3);
+    ui.add_space(4.0);
+    match advice.advice.split_once("run: ") {
+        Some((before, command)) => {
+            // "In a terminal, run:" says little to somebody who has never done it.
+            let known = before.trim_end().trim_end_matches("In a terminal,").trim();
+            label(ui, format!("{known} Open a terminal, paste this and press Enter:").trim(), Weight::Regular, 14.5, white(0.7), 3);
+            ui.add_space(10.0);
+            command_line(ui, command);
+        }
+        None => {
+            label(ui, &advice.advice, Weight::Regular, 14.5, white(0.7), 6);
+        }
+    }
+    ui.add_space(12.0);
+    if link(ui, &format!("Go to the {} website", advice.engine.name()), 14.5, TEXT).on_hover_text(advice.engine.website()).clicked() {
+        ui.ctx().open_url(OpenUrl::new_tab(advice.engine.website()));
+    }
+}
+
+/// Something to type into a terminal, with a way to copy it.
+fn command_line(ui: &mut Ui, command: &str) {
+    let width = ui.available_width();
+    let text = layout(ui, command, Weight::Medium, 14.0, TEXT, width - 124.0, 3);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text.size().y + 24.0), Sense::hover());
+    ui.painter().rect_filled(rect, 14.0, black(0.4));
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - text.size().y / 2.0), text, TEXT);
+    let button = Rect::from_center_size(pos2(rect.right() - 46.0, rect.center().y), vec2(78.0, 32.0));
+    let response = ui.interact(button, ui.scope_id().with(command), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Copy {command}")));
+    let copied = response.id.with("copied");
+    if response.clicked() {
+        ui.ctx().copy_text(command.to_owned());
+        ui.data_mut(|d| d.insert_temp(copied, true));
+    }
+    let done = ui.data(|d| d.get_temp::<bool>(copied)).unwrap_or(false);
+    ui.painter().rect_filled(button, 16.0, white(if response.hovered() { 0.28 } else { 0.18 }));
+    focus_ring(ui, &response, button, 16.0);
+    let word = layout(ui, if done { "Copied" } else { "Copy" }, Weight::Semibold, 13.5, TEXT, 80.0, 1);
+    ui.painter().galley(button.center() - word.size() / 2.0, word, TEXT);
 }
 
 /// Shift sound or subtitles a little. Returns the new delay.

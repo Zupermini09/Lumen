@@ -109,6 +109,18 @@ fn bt2020_to_bt709(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// Signal to what the screen gets.
+fn shown(signal: vec3<f32>) -> vec3<f32> {
+    var color = signal;
+    if params.mode.y != 0u {
+        var light: vec3<f32>;
+        if params.mode.y == 1u { light = pq_to_light(color); } else { light = hlg_to_light(color); }
+        color = clamp(bt2020_to_bt709(tone_map(light)), vec3<f32>(0.0), vec3<f32>(1.0));
+        color = pow(color, vec3<f32>(1.0 / 2.2));
+    }
+    return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     var color: vec3<f32>;
@@ -119,11 +131,21 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     } else {
         color = fetch(in.uv);
     }
-    if params.mode.y != 0u {
-        var light: vec3<f32>;
-        if params.mode.y == 1u { light = pq_to_light(color); } else { light = hlg_to_light(color); }
-        color = clamp(bt2020_to_bt709(tone_map(light)), vec3<f32>(0.0), vec3<f32>(1.0));
-        color = pow(color, vec3<f32>(1.0 / 2.2));
+    return vec4<f32>(shown(color), 1.0);
+}
+
+// The picture as seen through frosted glass: samples on a spiral, fewer and lighter towards its edge.
+@fragment
+fn soft(in: Vertex) -> @location(0) vec4<f32> {
+    var sum = vec3<f32>(0.0);
+    var weights = 0.0;
+    for (var i = 0; i < 40; i += 1) {
+        let far = sqrt((f32(i) + 0.5) / 40.0);
+        let turn = f32(i) * 2.39996;
+        let weight = exp(-2.0 * far * far);
+        let place = in.uv + vec2<f32>(cos(turn), sin(turn) * 16.0 / 9.0) * far * 0.055;
+        sum += fetch(clamp(place, vec2<f32>(0.0), vec2<f32>(1.0))) * weight;
+        weights += weight;
     }
-    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(shown(sum / weights), 1.0);
 }

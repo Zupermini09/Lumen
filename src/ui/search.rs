@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, CursorIcon, Rect, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::library::grid;
@@ -14,6 +14,7 @@ use crate::jellyfin::Item;
 struct Found {
     titles: Vec<Item>,
     episodes: Vec<Item>,
+    people: Vec<Item>,
 }
 
 pub struct Search {
@@ -34,23 +35,33 @@ impl Search {
         self.asked = self.text.trim().to_owned();
         let term = self.asked.clone();
         cx.reload(&mut self.found, move |c| {
-            Ok(Found { titles: c.search(&term, "Movie,Series,BoxSet,MusicAlbum,Video,MusicVideo", 60)?, episodes: c.search(&term, "Episode", 20)? })
+            Ok(Found { titles: c.search(&term, "Movie,Series,BoxSet,MusicAlbum,Video,MusicVideo", 60)?, episodes: c.search(&term, "Episode", 20)?, people: c.search_people(&term).unwrap_or_default() })
         });
     }
 
     /// Before anything is typed: a way in for those who do not know what they want.
     fn browse(&mut self, ui: &mut Ui, cx: &mut Cx, side: f32) {
         let Some(genres) = self.genres.get().filter(|g| !g.is_empty()) else { return };
-        const COLUMN: f32 = 230.0;
-        const LINE: f32 = 40.0;
-        let columns = (((ui.available_width() - side * 2.0) / COLUMN) as usize).clamp(1, 5);
-        let lines = genres.len().div_ceil(columns);
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines as f32 * LINE + 30.0), Sense::hover());
+        const GAP: f32 = 12.0;
+        const TILE: f32 = 62.0;
+        section_title(ui, "Genres");
+        ui.add_space(12.0);
+        let room = ui.available_width() - side * 2.0;
+        let columns = ((room + GAP) / 230.0).floor().clamp(1.0, 7.0);
+        let width = (room - GAP * (columns - 1.0)) / columns;
+        let lines = genres.len().div_ceil(columns as usize);
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines as f32 * (TILE + GAP) + 30.0), Sense::hover());
         for (i, genre) in genres.iter().enumerate() {
-            // Down first, as in an index.
-            let corner = pos2(area.left() + side + (i / lines) as f32 * COLUMN, area.top() + (i % lines) as f32 * LINE);
-            let place = Rect::from_min_size(corner, vec2(COLUMN - 16.0, LINE));
-            if at(ui, place, |ui| link(ui, genre, 19.0, DIM)).clicked() {
+            let (column, line) = (i % columns as usize, i / columns as usize);
+            let place = Rect::from_min_size(area.min + vec2(side + column as f32 * (width + GAP), line as f32 * (TILE + GAP)), vec2(width, TILE));
+            let response = ui.interact(place, ui.scope_id().with(("genre", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, genre));
+            let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+            ui.painter().rect_filled(place, CARD_RADIUS, white(0.09 + 0.09 * hover));
+            focus_ring(ui, &response, place, CARD_RADIUS);
+            let name = layout(ui, genre, Weight::Semibold, 15.5, TEXT, width - 36.0, 1);
+            ui.painter().galley(pos2(place.left() + 18.0, place.center().y - name.size().y / 2.0), name, TEXT);
+            if response.clicked() {
                 cx.actions.push(Action::Open(Item { name: genre.clone(), kind: "Genre".into(), is_folder: true, ..Default::default() }));
             }
         }
@@ -65,17 +76,18 @@ impl Page for Search {
     }
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> f32 {
+        glow(ui, cx);
         let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let side = margin(ui.available_width());
             ui.add_space(NAV_HEIGHT + 20.0);
-            let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-            let line = Rect::from_min_size(pos2(space.left() + side, space.top()), vec2((space.width() - side * 2.0).min(760.0), 52.0));
-            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, icon::MAGNIFYING_GLASS, Weight::Line.font(24.0), DIM);
-            ui.painter().hline(line.x_range(), line.bottom(), Stroke::new(1.0, white(0.15)));
-            let font = Weight::Semibold.font(26.0);
-            let inner = Rect::from_min_max(pos2(line.left() + 38.0, line.top()), pos2(line.right() - 44.0, line.bottom()));
+            let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+            let line = Rect::from_min_size(pos2(space.center().x - (space.width() - side * 2.0).min(720.0) / 2.0, space.top()), vec2((space.width() - side * 2.0).min(720.0), 56.0));
+            glass(ui, &cx.images, cx.behind.as_ref(), line, 28.0);
+            ui.painter().text(line.left_center() + vec2(20.0, 0.0), Align2::LEFT_CENTER, icon::MAGNIFYING_GLASS, Weight::Line.font(20.0), white(0.7));
+            let font = Weight::Medium.font(18.0);
+            let inner = Rect::from_min_max(pos2(line.left() + 52.0, line.top()), pos2(line.right() - 54.0, line.bottom()));
             let edit = egui::TextEdit::singleline(&mut self.text)
-                .hint_text(egui::RichText::new("Movies, shows and episodes").font(font.clone()).color(FAINT))
+                .hint_text(egui::RichText::new("Movies, shows, episodes and people").font(font.clone()).color(white(0.5)))
                 .font(font)
                 .margin(egui::Margin::ZERO)
                 .align(Align2::LEFT_CENTER)
@@ -89,7 +101,7 @@ impl Page for Search {
             if field.changed() {
                 self.typed = Instant::now();
             }
-            let clear = Rect::from_center_size(line.right_center() - vec2(16.0, 0.0), Vec2::splat(32.0));
+            let clear = Rect::from_center_size(line.right_center() - vec2(28.0, 0.0), Vec2::splat(32.0));
             if !self.text.is_empty() && at(ui, clear, |ui| icon_button(ui, icon::X, 32.0, "Clear", false, false)).clicked() {
                 self.text.clear();
                 field.request_focus();
@@ -118,7 +130,7 @@ impl Page for Search {
             }
             let loading = self.found.loading();
             match self.found.get() {
-                Some(found) if found.titles.is_empty() && found.episodes.is_empty() && !loading => {
+                Some(found) if found.titles.is_empty() && found.episodes.is_empty() && found.people.is_empty() && !loading => {
                     message(ui, "Nothing found", &format!("Your server has nothing called \"{}\".", self.asked), None);
                 }
                 Some(found) => {
@@ -127,6 +139,8 @@ impl Page for Search {
                         ui.add_space(12.0);
                         grid(ui, CardShape::Poster, found.titles.len(), |ui, i, width| card(ui, cx, &found.titles[i], CardShape::Poster, width, false));
                     }
+                    let people: Vec<_> = found.people.iter().map(|p| (p.id.as_str(), p.name.as_str(), String::new(), p.poster())).collect();
+                    faces(ui, cx, "People", &people);
                     row(ui, cx, "Episodes", Some(&found.episodes), CardShape::Wide, false);
                 }
                 None => spinner(ui, ui.max_rect().center_top() + vec2(0.0, 260.0), 20.0),

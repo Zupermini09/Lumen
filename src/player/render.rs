@@ -24,7 +24,12 @@ pub struct VideoRenderer {
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     picture: Option<Picture>,
+    /// The picture small and out of focus, for the glass that lies on top of it.
+    soft: wgpu::TextureView,
+    soft_pipeline: wgpu::RenderPipeline,
 }
+
+const SOFT_SIZE: (u32, u32) = (64, 36);
 
 struct Picture {
     textures: Vec<wgpu::Texture>,
@@ -78,13 +83,13 @@ impl VideoRenderer {
             bind_group_layouts: &[Some(&bind_layout)],
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |entry, target: wgpu::TextureFormat| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("video"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vertex"), compilation_options: Default::default(), buffers: &[] },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(target.into())],
             }),
@@ -94,6 +99,20 @@ impl VideoRenderer {
             multiview_mask: None,
             cache: None,
         });
+        // The format egui wants for textures it did not make itself.
+        let soft_format = wgpu::TextureFormat::Rgba8Unorm;
+        let (pipeline, soft_pipeline) = (pipeline("fragment", target), pipeline("soft", soft_format));
+        let soft = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video out of focus"),
+            size: wgpu::Extent3d { width: SOFT_SIZE.0, height: SOFT_SIZE.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: soft_format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let soft = soft.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("video"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -106,7 +125,12 @@ impl VideoRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bind_layout, sampler, params, picture: None }
+        Self { pipeline, bind_layout, sampler, params, picture: None, soft, soft_pipeline }
+    }
+
+    /// What `glass` shows of the video.
+    pub fn soft(&self) -> &wgpu::TextureView {
+        &self.soft
     }
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, owner: usize) {
@@ -186,7 +210,7 @@ impl CallbackTrait for VideoPaint {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen: &ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(renderer) = resources.get_mut::<VideoRenderer>() else { return Vec::new() };
@@ -215,6 +239,22 @@ impl CallbackTrait for VideoPaint {
             };
             queue.write_buffer(&renderer.params, 0, bytemuck::bytes_of(&params));
         }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("video out of focus"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &renderer.soft,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        if let Some(picture) = renderer.picture.as_ref().filter(|p| p.owner == self.owner()) {
+            pass.set_pipeline(&renderer.soft_pipeline);
+            pass.set_bind_group(0, &picture.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        drop(pass);
         Vec::new()
     }
 
@@ -228,8 +268,8 @@ impl CallbackTrait for VideoPaint {
     }
 }
 
-/// Paint the video centred in `area`, keeping its shape.
-pub fn paint(painter: &egui::Painter, area: egui::Rect, sink: &Arc<FrameSink>, hint: VideoHint, aspect: f32) {
+/// Paint the video centred in `area`, keeping its shape. Returns where it went.
+pub fn paint(painter: &egui::Painter, area: egui::Rect, sink: &Arc<FrameSink>, hint: VideoHint, aspect: f32) -> egui::Rect {
     let size = if area.width() / area.height() > aspect {
         egui::vec2(area.height() * aspect, area.height())
     } else {
@@ -239,4 +279,5 @@ pub fn paint(painter: &egui::Painter, area: egui::Rect, sink: &Arc<FrameSink>, h
     let shown = rect.height() * painter.pixels_per_point();
     sink.set_target_height(shown as u32);
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, VideoPaint { sink: sink.clone(), hint, shown }));
+    rect
 }

@@ -691,6 +691,14 @@ impl Session {
         }
     }
 
+    /// Until the first picture: which player opens it, and whether the server converts it on the way.
+    pub fn opening(&self) -> Option<(EngineKind, bool)> {
+        match &self.stage {
+            Stage::Running(run) if run.started.is_none() => Some((run.opened.step.engine, run.opened.plan.converted)),
+            _ => None,
+        }
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -730,7 +738,7 @@ impl Session {
         let sound = source.streams("Audio").find(|s| Some(s.index) == self.audio()).map(|s| s.format());
         let way = if run.opened.plan.converted { "Converted by the server" } else { "Original file" };
         let way = [sound, Some(way.to_owned()), Some(run.opened.step.engine.name().to_owned())];
-        let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("    ");
         [join(picture), join(way)]
     }
 

@@ -155,7 +155,10 @@ impl App {
         if let Some(state) = &cc.wgpu_render_state {
             log::info!("graphics: {} ({:?})", state.adapter.get_info().name, state.adapter.get_info().backend);
             let mut renderer = state.renderer.write();
-            renderer.callback_resources.insert(VideoRenderer::new(&state.device, state.target_format));
+            let video = VideoRenderer::new(&state.device, state.target_format);
+            let soft = renderer.register_native_texture(&state.device, video.soft(), eframe::wgpu::FilterMode::Linear);
+            cc.egui_ctx.data_mut(|d| d.insert_temp(player::soft_video(), soft));
+            renderer.callback_resources.insert(video);
         }
         let settings = Settings::load();
         let ctx = &cc.egui_ctx;
@@ -613,7 +616,7 @@ pub fn avatar_circle(ui: &Ui, images: Option<&Images>, client: &Client, user: &s
 }
 
 pub fn run() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([760.0, 520.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([480.0, 400.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon/lumen-256.png")) {
         viewport = viewport.with_icon(icon);
     }

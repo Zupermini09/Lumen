@@ -264,7 +264,7 @@ impl SignIn {
         ui.painter().rect_filled(area, 0.0, black(0.42 * (1.0 - focus)));
         let low = Rect::from_min_max(pos2(area.left(), area.top() + area.height() * if area.height() < 700.0 { 0.0 } else { 0.35 }), area.max);
         gradient(ui.painter(), low, black(0.0), black(0.66), false);
-        Some(Behind { rect: area, layers: vec![(url, 1.0)] })
+        Some(Behind::art(area, vec![(url, 1.0)]))
     }
 
     /// Something went wrong, right below where it did.
