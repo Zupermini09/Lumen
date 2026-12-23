@@ -89,6 +89,8 @@ pub struct PlayerPage {
     flash: Option<(String, Instant)>,
     /// The next episode is coming up since.
     countdown: Option<Instant>,
+    /// Where the preview above the time line is in this frame.
+    previewed: Option<Rect>,
     stay: bool,
     skipped: Option<i64>,
     awake: Option<keepawake::KeepAwake>,
@@ -126,6 +128,7 @@ impl PlayerPage {
             scrub: None,
             flash: None,
             countdown: None,
+            previewed: None,
             stay: false,
             skipped: None,
             awake: None,
@@ -512,7 +515,8 @@ impl PlayerPage {
         let mut title_y = line.top() - 14.0;
         let left_ms = self.session.length_ms() - self.session.position_ms();
         let left = line.left() + 4.0;
-        if self.panel.is_none() && self.session.picture().is_some() && left_ms > 0 {
+        let covered = self.previewed.is_some_and(|p| p.right() > line.right() - 130.0);
+        if self.panel.is_none() && self.session.picture().is_some() && left_ms > 0 && !covered {
             let end = chrono::Local::now() + chrono::Duration::milliseconds((left_ms as f32 / self.session.rate) as i64);
             let galley = layout(ui, &format!("Ends at {}", end.format("%H:%M")), Weight::Medium, 14.0, white(0.8), 200.0, 1);
             ui.painter().galley(pos2(line.right() - 4.0 - galley.size().x, title_y - galley.size().y), galley, TEXT);
@@ -700,6 +704,7 @@ impl PlayerPage {
         let rect = Rect::from_min_size(pos2(keep(x, label.x) - label.x / 2.0, y - label.y), label);
         thick_glass(ui, &cx.images, self.behind.as_ref(), rect, rect.height() / 2.0);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+        self.previewed = Some(rect);
         y = rect.top() - 6.0;
         if let Some((url, info, tile)) = sheet
             && let Some((texture, _)) = cx.images.get(&url)
@@ -712,6 +717,7 @@ impl PlayerPage {
                 pos2(column as f32 * info.width as f32 / whole.x, line as f32 * info.height as f32 / whole.y),
                 vec2(info.width as f32 / whole.x, info.height as f32 / whole.y),
             );
+            self.previewed = self.previewed.map(|p| p.union(rect));
             ui.painter().add(RectShape::filled(rect, 14.0, Color32::WHITE).with_texture(texture.id(), uv));
             ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, white(0.25)), egui::StrokeKind::Outside);
         }
@@ -764,11 +770,20 @@ impl PlayerPage {
                 let chapters = self.full.get().map(|i| i.chapters.clone()).unwrap_or_default();
                 let now = self.session.position_ms();
                 let current = chapters.iter().rposition(|c| c.start_position_ticks / TICKS_PER_MS <= now + 500);
+                let lead = if chapters.last().is_some_and(|c| c.start_position_ticks / TICKS_PER_MS >= 3_600_000) { 64.0 } else { 48.0 };
+                // Opens at the chapter that plays.
+                let (seen, pass) = (ui.scope_id().with("chapters"), ui.ctx().cumulative_pass_nr());
+                let opened = ui.data(|d| d.get_temp::<u64>(seen)).is_none_or(|last| last + 1 < pass);
+                ui.data_mut(|d| d.insert_temp(seen, pass));
                 self.column(ui, inside, "Chapters", |ui, page| {
                     for (i, chapter) in chapters.iter().enumerate() {
                         let start = chapter.start_position_ticks / TICKS_PER_MS;
                         let name = chapter.name.clone().unwrap_or_else(|| format!("Chapter {}", i + 1));
-                        if choice(ui, &format!("{}   {name}", clock(start)), Some(i) == current) {
+                        if opened && Some(i) == current {
+                            let place = Rect::from_min_size(ui.cursor().min, vec2(10.0, 34.0));
+                            ui.scroll_to_rect_animation(place, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                        }
+                        if led_choice(ui, &clock(start), lead, &name, Some(i) == current) {
                             page.session.seek(start);
                             page.panel = None;
                         }
@@ -935,11 +950,16 @@ impl PlayerPage {
 
     /// "Skip intro", and the next episode towards the end.
     fn skips(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect, controls: f32) -> Option<Exit> {
+        let previewed = self.previewed.take();
         if self.session.picture().is_none() || self.panel.is_some() {
             return None;
         }
         let side = margin(area.width()).min(48.0);
-        let bottom = area.bottom() - 40.0 - 140.0 * controls;
+        let mut bottom = area.bottom() - 40.0 - 140.0 * controls;
+        // Above the preview, not on it.
+        if let Some(preview) = previewed.filter(|p| p.right() > area.right() - side - 430.0) {
+            bottom = bottom.min(preview.top() - 12.0);
+        }
         let now = self.session.position_ms();
         let length = self.session.length_ms();
         let segment = self.session.segment().cloned();
@@ -1009,7 +1029,7 @@ impl PlayerPage {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (button, response) = ui.allocate_exact_size(vec2(112.0, 38.0), Sense::click());
-                ui.painter().rect_filled(button, 19.0, white(if left.is_some() { 0.35 } else { 1.0 }));
+                ui.painter().rect_filled(button, 19.0, white(if left.is_some() { 0.62 } else { 1.0 }));
                 if let Some(left) = left {
                     let filled = Rect::from_min_size(button.min, vec2(button.width() * (1.0 - left).clamp(0.0, 1.0), button.height()));
                     ui.painter().with_clip_rect(filled).rect_filled(button, 19.0, Color32::WHITE);

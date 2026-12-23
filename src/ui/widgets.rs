@@ -438,16 +438,29 @@ pub fn choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
     menu_line(ui, if selected { icon::CHECK } else { " " }, text)
 }
 
+/// With something short in front, `lead` wide so that the lines below each other match.
+pub fn led_choice(ui: &mut Ui, before: &str, lead: f32, text: &str, selected: bool) -> bool {
+    let start = ui.cursor().min + vec2(38.0, 0.0);
+    let clicked = line(ui, if selected { icon::CHECK } else { " " }, lead, text);
+    let galley = layout(ui, before, Weight::Regular, 14.0, DIM, lead, 1);
+    ui.painter().galley(start + vec2(0.0, 17.0 - galley.size().y / 2.0), galley, DIM);
+    clicked
+}
+
 pub fn menu_line(ui: &mut Ui, glyph: &str, text: &str) -> bool {
-    let galley = layout(ui, text, Weight::Regular, 14.0, TEXT, (ui.available_width() - 48.0).clamp(140.0, 320.0), 1);
-    let width = ui.available_width().max(galley.size().x + 48.0);
+    line(ui, glyph, 0.0, text)
+}
+
+fn line(ui: &mut Ui, glyph: &str, lead: f32, text: &str) -> bool {
+    let galley = layout(ui, text, Weight::Regular, 14.0, TEXT, (ui.available_width() - 48.0 - lead).clamp(140.0 - lead, 320.0), 1);
+    let width = ui.available_width().max(galley.size().x + 48.0 + lead);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 12.0, white(0.10));
     }
     ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, glyph, Weight::Line.font(15.0), TEXT);
-    ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    ui.painter().galley(pos2(rect.left() + 38.0 + lead, rect.center().y - galley.size().y / 2.0), galley, TEXT);
     let clicked = response.clicked();
     if clicked {
         ui.close();
