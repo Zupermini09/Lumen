@@ -22,21 +22,20 @@ use crate::session::{Failure, Session, same_language};
 const HIDE_AFTER: Duration = Duration::from_millis(2600);
 const READOUT: Duration = Duration::from_millis(1500);
 const COUNTDOWN: f32 = 10.0;
-/// The strip and everything that stands on it. Solid: a picture is either covered or left alone, never dimmed.
-const PLATE: Color32 = BACKGROUND;
-const HOVER: f32 = 0.11;
 /// The time line, and the row of controls under it.
-const LINE: f32 = 10.0;
-const ROW: f32 = 58.0;
+const LINE: f32 = 22.0;
+const ROW: f32 = 56.0;
+/// How wide the window has to be for the volume to have a place in the strip.
+const VOLUME_FROM: f32 = 700.0;
 /// A line in a menu, and one in the list of episodes.
-const ENTRY: f32 = 36.0;
-const EPISODE: f32 = 48.0;
+const ENTRY: f32 = 38.0;
+const EPISODE: f32 = 52.0;
 
 /// Every key the player knows, for its own list and for Settings.
 pub const KEYS: &[(&str, &str)] = &[
     ("Space, K", "Pause"),
     ("← →", "Skip back, forward"),
-    ("J, L", "Skip 30 seconds back, forward"),
+    ("J, L", "30 seconds back, forward"),
     ("PgUp PgDn", "Chapter before, after"),
     ("N", "Next episode"),
     ("Enter", "Skip intro, play next"),
@@ -56,7 +55,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("I", "About this file"),
     ("O", "Keep the controls up"),
     ("?, F1", "These keys"),
-    ("Esc", "Close what is open, then the video"),
+    ("Esc", "Close menu, then video"),
     ("Backspace", "Close the video"),
 ];
 
@@ -75,6 +74,8 @@ enum Panel {
     Quality,
     Speed,
     Keys,
+    /// Only a line under "More", which turns the sound off.
+    Volume,
     /// What does not fit in the strip.
     More,
 }
@@ -100,6 +101,12 @@ struct Menu {
     enter: bool,
 }
 
+struct Readout {
+    text: String,
+    at: Instant,
+    on_strip: bool,
+}
+
 pub struct PlayerPage {
     session: Session,
     settings: Settings,
@@ -114,7 +121,7 @@ pub struct PlayerPage {
     /// Where the handle is held while dragging, 0 to 1.
     scrub: Option<f32>,
     /// What the last key did.
-    readout: Option<(String, Instant)>,
+    readout: Option<Readout>,
     /// The next episode is coming up since.
     countdown: Option<Instant>,
     stay: bool,
@@ -210,7 +217,13 @@ impl PlayerPage {
     }
 
     fn tell(&mut self, text: impl Into<String>) {
-        self.readout = Some((text.into(), Instant::now()));
+        self.readout = Some(Readout { text: text.into(), at: Instant::now(), on_strip: false });
+    }
+
+    /// The same for what the strip shows anyway while it is there.
+    fn tell_unless_seen(&mut self, text: impl Into<String>) {
+        self.tell(text);
+        self.readout.iter_mut().for_each(|r| r.on_strip = true);
     }
 
     /// "24:42 / 42:12"
@@ -220,7 +233,7 @@ impl PlayerPage {
 
     fn step(&mut self, seconds: i64) {
         self.session.skip(seconds * 1000);
-        self.tell(format!("{}{} s    {}", if seconds < 0 { "−" } else { "+" }, seconds.abs(), self.place()));
+        self.tell_unless_seen(format!("{}{} s    {}", if seconds < 0 { "−" } else { "+" }, seconds.abs(), self.place()));
     }
 
     fn pause(&mut self) {
@@ -228,25 +241,25 @@ impl PlayerPage {
         // While paused it says so by itself.
         self.readout = None;
         if !self.session.paused() {
-            self.tell("Playing");
+            self.tell_unless_seen("Playing");
         }
     }
 
     fn change_volume(&mut self, by: i32) {
         let volume = (self.session.volume as i32 + by).clamp(0, 100) as u32;
         self.session.set_volume(volume, false);
-        self.tell(format!("Volume {volume}"));
+        self.tell_unless_seen(format!("Volume {volume}"));
     }
 
     fn mute(&mut self) {
         let muted = !self.session.muted;
         self.session.set_volume(self.session.volume, muted);
-        self.tell(if muted { "Sound off" } else { "Sound on" });
+        self.tell_unless_seen(if muted { "Sound off" } else { "Sound on" });
     }
 
     fn set_speed(&mut self, rate: f32) {
         self.session.set_rate(rate);
-        self.tell(format!("Speed {}", speed(rate)));
+        self.tell_unless_seen(format!("Speed {}", speed(rate)));
     }
 
     fn shift(&mut self, subtitles: bool, by: i64) {
@@ -268,7 +281,7 @@ impl PlayerPage {
         let goal = if forward { starts.find(|(start, _)| *start > now + 500) } else { starts.rfind(|(start, _)| *start < now - 3000) };
         if let Some((start, name)) = goal {
             self.session.seek(start);
-            self.tell(format!("{name}    {}", self.place()));
+            self.tell_unless_seen(format!("{name}    {}", self.place()));
         }
     }
 
@@ -349,14 +362,15 @@ impl PlayerPage {
         }
 
         let mut exit = None;
+        let mut below = area.top();
         if shown || self.about {
-            exit = self.heading(ui, area, shown);
+            (exit, below) = self.heading(ui, area, shown);
         }
+        self.readouts(ui, area, below, shown);
         if shown {
             exit = self.strip(ui, cx, area, strip).or(exit);
         }
         let floor = if shown { strip.top() } else { area.bottom() };
-        self.readouts(ui, area, floor, shown);
         exit = self.offers(ui, cx, area, floor).or(exit);
         self.accept = false;
         self.menu.enter = false;
@@ -382,7 +396,7 @@ impl PlayerPage {
             render::paint(ui.painter(), area, sink, plan.hint, aspect);
         } else if !item.is_audio() {
             // Something to look at while it opens.
-            picture(ui, cx, item.backdrop().or_else(|| item.wide()).or_else(|| item.poster()).as_ref(), area, 0.0, 0.3, 0.6);
+            picture(ui, cx, item.backdrop().or_else(|| item.wide()).or_else(|| item.poster()).as_ref(), area, 0.0, 0.3, 1.0);
         }
         if item.is_audio() {
             let side = area.width().min(area.height()) * 0.56;
@@ -517,8 +531,8 @@ impl PlayerPage {
         self.session.pick_subtitle(pick.map(|(i, _)| i));
     }
 
-    /// What is happening, in words, in the lower left corner. With the controls away a thin line shows the place too.
-    fn readouts(&mut self, ui: &Ui, area: Rect, floor: f32, shown: bool) {
+    /// What is happening, in words, in the upper left corner. With the controls away a thin line shows the place too.
+    fn readouts(&mut self, ui: &Ui, area: Rect, mut top: f32, shown: bool) {
         let k = self.k;
         let mut lines: Vec<String> = Vec::new();
         if let Some(notice) = self.session.notice() {
@@ -531,9 +545,12 @@ impl PlayerPage {
         }
         let since = waiting.then(|| self.waiting.get_or_insert_with(Instant::now).elapsed().as_secs_f32()).unwrap_or(0.0);
         let mut place = false;
-        if let Some((text, at)) = &self.readout {
-            if at.elapsed() < READOUT {
-                lines.push(text.clone());
+        let whole = area.width() >= VOLUME_FROM * k;
+        if let Some(readout) = &self.readout {
+            if readout.at.elapsed() < READOUT {
+                if !(shown && whole && readout.on_strip) {
+                    lines.push(readout.text.clone());
+                }
                 place = true;
                 soon(ui, 100);
             } else {
@@ -554,64 +571,51 @@ impl PlayerPage {
             place = true;
         }
         if !shown && (place || waiting) {
-            let line = Rect::from_min_max(pos2(area.left(), area.bottom() - 4.0 * k), area.max);
-            ui.painter().rect_filled(line, 0.0, PLATE);
-            ui.painter().rect_filled(line, 0.0, white(0.28));
+            let line = Rect::from_min_max(pos2(area.left(), area.bottom() - 5.0 * k), area.max);
+            ui.painter().rect_filled(line, 0.0, band());
+            ui.painter().rect_filled(line, 0.0, white(0.3));
             let done = self.session.position_ms() as f32 / self.session.length_ms().max(1) as f32;
-            ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * done.clamp(0.0, 1.0), line.height())), 0.0, GLOW);
+            ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * done.clamp(0.0, 1.0), line.height())), 0.0, TEXT);
             if waiting {
-                running(ui, line);
+                super::widgets::waiting(ui, line, Color32::TRANSPARENT, TEXT);
             }
         }
-        let mut bottom = floor - if shown { 0.0 } else { 4.0 * k };
-        for text in lines.iter().rev() {
-            let galley = layout(ui, text, Weight::Medium, 17.0 * k, TEXT, area.width() - 40.0 * k, 2);
-            let rect = Rect::from_min_max(pos2(area.left(), bottom - galley.size().y - 14.0 * k), pos2(area.left() + galley.size().x + 32.0 * k, bottom));
-            ui.painter().rect_filled(rect, 0.0, PLATE);
-            ui.painter().galley(pos2(rect.left() + 16.0 * k, rect.top() + 7.0 * k), galley, TEXT);
-            bottom = rect.top();
+        for text in &lines {
+            let galley = layout(ui, text, Weight::Semibold, 21.0 * k, TEXT, area.width() - 40.0 * k, 2);
+            let rect = Rect::from_min_size(pos2(area.left(), top), galley.size() + vec2(32.0, 14.0) * k);
+            ui.painter().rect_filled(rect, 0.0, band());
+            ui.painter().galley(rect.min + vec2(16.0, 7.0) * k, galley, TEXT);
+            top = rect.bottom();
         }
     }
 
-    /// The upper left corner: the way back, and what this is.
-    fn heading(&mut self, ui: &mut Ui, area: Rect, shown: bool) -> Option<Exit> {
+    /// The upper left corner: the way back, and what this is. Also returns where it ends.
+    fn heading(&mut self, ui: &mut Ui, area: Rect, shown: bool) -> (Option<Exit>, f32) {
         let k = self.k;
         if shown {
             window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
         }
         let item = &self.session.item;
-        let above = match item.episode_code() {
-            Some(code) => format!("{}, {code}", item.headline()),
-            None => item.subtitle(),
-        };
         let facts = if self.about { self.session.how() } else { Default::default() };
         let mac = if cfg!(target_os = "macos") && !self.fullscreen { 30.0 } else { 0.0 };
-        let back = Rect::from_min_size(area.min + vec2(0.0, mac), vec2(68.0, ROW) * k);
+        let back = Rect::from_min_size(area.min + vec2(0.0, mac), vec2(64.0, ROW) * k);
         let room = area.right() - back.right() - 32.0 * k;
-        let above = layout(ui, &above, Weight::Regular, 13.0 * k, DIM, room, 1);
-        let name = layout(ui, &item.name, Weight::Semibold, 17.0 * k, TEXT, room, 1);
-        let facts: Vec<_> = facts.iter().filter(|f| !f.is_empty()).map(|f| layout(ui, f, Weight::Regular, 13.0 * k, TEXT, room, 2)).collect();
-        let width = facts.iter().chain([&above, &name]).map(|g| g.size().x).fold(0.0, f32::max);
-        let more: f32 = facts.iter().map(|g| g.size().y + 2.0 * k).sum();
-        let plate = Rect::from_min_max(area.min, pos2(back.right() + width + 24.0 * k, back.bottom() + if more > 0.0 { more + 8.0 * k } else { 0.0 }));
+        let mut lines = vec![layout(ui, item.headline(), Weight::Bold, 40.0 * k, TEXT, room, 1)];
+        let below = [item.subtitle(), facts[0].clone(), facts[1].clone()];
+        lines.extend(below.iter().filter(|f| !f.is_empty()).map(|f| layout(ui, &spaced(f), Weight::Medium, 16.0 * k, TEXT, room, 2)));
+        let size = lines.iter().fold(Vec2::ZERO, |size, g| vec2(size.x.max(g.size().x), size.y + g.size().y));
+        let plate = Rect::from_min_max(area.min, pos2(back.right() + size.x + 24.0 * k, (back.top() + size.y + 18.0 * k).max(back.bottom())));
         ui.interact(plate, ui.scope_id().with("heading"), Sense::click());
-        ui.painter().rect_filled(plate, 0.0, PLATE);
-        let x = back.right() + 4.0 * k;
-        let mut y = back.top() + if above.job.is_empty() { (ROW * k - name.size().y) / 2.0 } else { 6.0 * k };
-        for galley in [above, name].into_iter().filter(|g| !g.job.is_empty()) {
-            let height = galley.size().y;
-            ui.painter().galley(pos2(x, y), galley, TEXT);
+        ui.painter().rect_filled(plate, 0.0, band());
+        let mut y = back.top() + 9.0 * k;
+        for line in lines {
+            let height = line.size().y;
+            ui.painter().galley(pos2(back.right() + 6.0 * k, y), line, TEXT);
             y += height;
         }
-        y = back.bottom() + 1.0 * k;
-        for galley in facts {
-            let height = galley.size().y;
-            ui.painter().galley(pos2(x, y), galley, TEXT);
-            y += height + 2.0 * k;
-        }
         let response = press(ui, back, "Back");
-        paint_cell(ui, back, "Esc", "", "Back", response.hovered(), k);
-        if response.clicked() { self.close(ui) } else { None }
+        paint_cell(ui, back, "Esc", "", "Back", response.hovered(), false, k);
+        (if response.clicked() { self.close(ui) } else { None }, plate.bottom())
     }
 
     /// The controls that open something, in the order they stand in.
@@ -642,9 +646,9 @@ impl PlayerPage {
         let mut exit = None;
         // A click that just misses a control should not pause.
         ui.interact(rect, ui.scope_id().with("strip"), Sense::click());
-        ui.painter().rect_filled(rect, 0.0, PLATE);
+        ui.painter().rect_filled(rect, 0.0, band());
         let row = Rect::from_min_max(pos2(rect.left(), rect.top() + LINE * k), rect.max);
-        let narrow = row.width() < 760.0 * k;
+        let (keys, volume, skips) = (row.width() >= 900.0 * k, row.width() >= VOLUME_FROM * k, row.width() >= 600.0 * k);
         let tiny = row.width() < 480.0 * k;
 
         // From the left: play, skip, time, next.
@@ -658,12 +662,12 @@ impl PlayerPage {
         if glyph_cell(ui, take(68.0), if paused { icon::PLAY } else { icon::PAUSE }, 27.0 * k, if paused { "Play (Space)" } else { "Pause (Space)" }).clicked() {
             self.pause();
         }
-        if !narrow {
+        if skips {
             let step = self.settings.skip_seconds as i64;
             for (key, seconds, name) in [("←", -step, "seconds back"), ("→", step, "seconds forward")] {
                 let cell = take(56.0);
                 let response = press(ui, cell, &format!("{step} {name}"));
-                paint_cell(ui, cell, key, "", &format!("{}{step} s", if seconds < 0 { "−" } else { "+" }), response.hovered(), k);
+                paint_cell(ui, cell, key, "", &format!("{}{step} s", if seconds < 0 { "−" } else { "+" }), response.hovered(), false, k);
                 if response.clicked() {
                     self.step(seconds);
                 }
@@ -672,10 +676,10 @@ impl PlayerPage {
         let long = self.session.length_ms() >= 3_600_000;
         let time = take(if tiny { 84.0 } else if long { 158.0 } else { 122.0 });
         self.time(ui, time, tiny);
-        if !narrow && let Some(next) = self.next_episode() {
+        if keys && let Some(next) = self.next_episode() {
             let cell = take(82.0);
             let response = press(ui, cell, &format!("Next: {}", next.subtitle()));
-            paint_cell(ui, cell, "Next", "N", &next.episode_code().unwrap_or_else(|| "Episode".into()), response.hovered(), k);
+            paint_cell(ui, cell, "Next", "N", &next.episode_code().unwrap_or_else(|| "Episode".into()), response.hovered(), false, k);
             if response.on_hover_text(&next.name).clicked() {
                 exit = Some(Exit::Play(next));
             }
@@ -692,7 +696,7 @@ impl PlayerPage {
         if glyph_cell(ui, from_right(&mut right, 56.0 * k), glyph, 23.0 * k, name).clicked() {
             self.set_fullscreen(ui, !self.fullscreen);
         }
-        if !narrow {
+        if keys {
             let cell = from_right(&mut right, 56.0 * k);
             let response = press(ui, cell, "Keys");
             if response.clicked() {
@@ -701,7 +705,9 @@ impl PlayerPage {
             if self.panel == Some(Panel::Keys) {
                 self.anchor = cell;
             }
-            paint_cell(ui, cell, "Keys", "", "?", response.hovered() || self.panel == Some(Panel::Keys), k);
+            paint_cell(ui, cell, "?", "", "Keys", response.hovered(), self.panel == Some(Panel::Keys), k);
+        }
+        if volume {
             self.volume_cell(ui, from_right(&mut right, 128.0 * k));
         }
 
@@ -711,7 +717,7 @@ impl PlayerPage {
         let more = 72.0 * k;
         let room = right - left;
         let width_of = |cell: &Cell| cell_width(ui, cell.name, cell.key, &cell.value, k);
-        let fits = |cells: &[Cell], hidden: usize| cells.iter().map(width_of).sum::<f32>() + if hidden > 0 || narrow { more } else { 0.0 } <= room;
+        let fits = |cells: &[Cell], hidden: usize| cells.iter().map(width_of).sum::<f32>() + if hidden > 0 || !keys { more } else { 0.0 } <= room;
         for panel in [Panel::Speed, Panel::Quality, Panel::Chapters, Panel::Episodes, Panel::Sound, Panel::Subtitles] {
             if fits(&cells, hidden.len()) {
                 break;
@@ -724,7 +730,10 @@ impl PlayerPage {
                 hidden.insert(0, cells.remove(at));
             }
         }
-        if narrow {
+        if !volume {
+            hidden.push(Cell { panel: Panel::Volume, name: if self.session.muted { "Sound on" } else { "Sound off" }, key: "M", value: format!("Volume {}", self.session.volume) });
+        }
+        if !keys {
             hidden.push(Cell { panel: Panel::Keys, name: "Keys", key: "?", value: String::new() });
         }
         if !hidden.is_empty() {
@@ -737,7 +746,7 @@ impl PlayerPage {
             if open {
                 self.anchor = cell;
             }
-            paint_cell(ui, cell, "More", "", &hidden.len().to_string(), response.hovered() || open, k);
+            paint_cell(ui, cell, &hidden.len().to_string(), "", "More", response.hovered(), open, k);
         }
         let mut placed = Vec::new();
         for cell in cells.iter().rev() {
@@ -754,7 +763,7 @@ impl PlayerPage {
             if open {
                 self.anchor = place;
             }
-            paint_cell(ui, place, cell.name, cell.key, &cell.value, hovered || open, k);
+            paint_cell(ui, place, cell.name, cell.key, &cell.value, hovered, open, k);
         }
 
         self.time_line(ui, cx, Rect::from_min_max(rect.min, pos2(rect.right(), row.top())));
@@ -778,16 +787,16 @@ impl PlayerPage {
             let end = chrono::Local::now() + chrono::Duration::milliseconds((left as f32 / self.session.rate) as i64);
             format!("Ends {}", end.format("%H:%M"))
         };
-        paint_cell(ui, cell, &above, "", "", false, k);
+        paint_cell(ui, cell, &above, "", "", false, false, k);
         let (x, y) = (cell.left() + 12.0 * k, cell.top() + VALUE * k);
         let now = clock(now);
-        let galley = layout(ui, &now, Weight::Semibold, 15.0 * k, TEXT, cell.width(), 1);
+        let galley = layout(ui, &now, Weight::Semibold, 18.0 * k, TEXT, cell.width(), 1);
         ui.painter().galley(pos2(x, y), galley, TEXT);
         if !short {
             // Digits differ in width; the total should not dance.
             let widest: String = now.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-            let x = x + layout(ui, &widest, Weight::Semibold, 15.0 * k, TEXT, cell.width(), 1).size().x + 5.0 * k;
-            let galley = layout(ui, &format!("/ {}", clock(self.session.length_ms())), Weight::Regular, 15.0 * k, DIM, cell.width(), 1);
+            let x = x + layout(ui, &widest, Weight::Semibold, 18.0 * k, TEXT, cell.width(), 1).size().x + 5.0 * k;
+            let galley = layout(ui, &format!("/ {}", clock(self.session.length_ms())), Weight::Semibold, 18.0 * k, DIM, cell.width(), 1);
             ui.painter().galley(pos2(x, y), galley, DIM);
         }
     }
@@ -801,8 +810,8 @@ impl PlayerPage {
             self.mute();
         }
         let value = if muted { "Off".to_owned() } else { volume.to_string() };
-        paint_cell(ui, cell, "Volume", "M", "", false, k);
-        let galley = layout(ui, &value, Weight::Medium, 15.0 * k, TEXT, 60.0 * k, 1);
+        paint_cell(ui, cell, "Volume", "M", "", false, false, k);
+        let galley = layout(ui, &value, Weight::Semibold, 18.0 * k, TEXT, 60.0 * k, 1);
         ui.painter().galley(pos2(cell.right() - 10.0 * k - galley.size().x, cell.top() + VALUE * k), galley, TEXT);
         let track = Rect::from_min_size(pos2(cell.left() + 12.0 * k, cell.top() + 36.5 * k), vec2(68.0, 6.0) * k);
         let grip = Rect::from_min_max(pos2(cell.left(), body.top()), pos2(track.right() + 8.0 * k, body.bottom()));
@@ -820,7 +829,7 @@ impl PlayerPage {
             }
         }
         let level = if self.session.muted { 0.0 } else { self.session.volume as f32 / 100.0 };
-        ui.painter().rect_filled(track, 0.0, white(0.25));
+        ui.painter().rect_filled(track, 0.0, white(0.3));
         ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(track.width() * level, track.height())), 0.0, TEXT);
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -831,31 +840,36 @@ impl PlayerPage {
         let length = self.session.length_ms().max(1);
         let now = self.session.position_ms();
         // Easier to hit than it is to see.
-        let grip = Rect::from_min_max(zone.min - vec2(0.0, 9.0 * k), zone.max + vec2(0.0, 2.0 * k));
+        let grip = Rect::from_min_max(zone.min - vec2(0.0, 6.0 * k), zone.max);
         let response = ui.interact(grip, ui.scope_id().with("time"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::slider(true, now as f64 / 1000.0, "Time"));
         let held = response.hovered() || self.scrub.is_some();
-        let track = Rect::from_min_max(pos2(zone.left(), zone.top() - if held { 5.0 * k } else { 0.0 }), pos2(zone.right(), zone.bottom() - 3.0 * k));
+        let track = Rect::from_center_size(zone.center(), vec2(zone.width(), if held { 10.0 } else { 6.0 } * k));
         let place = |ms: i64| track.left() + track.width() * (ms as f32 / length as f32).clamp(0.0, 1.0);
         let head = self.scrub.map_or(place(now), |s| track.left() + track.width() * s);
-        let painter = ui.painter();
-        painter.rect_filled(track, 0.0, PLATE);
-        painter.rect_filled(track, 0.0, white(0.24));
-        for segment in self.session.segments.iter().filter(|s| s.kind != "Unknown") {
-            let part = Rect::from_min_max(pos2(place(segment.start_ticks / TICKS_PER_MS), track.top()), pos2(place(segment.end_ticks / TICKS_PER_MS), track.bottom()));
-            painter.rect_filled(part, 0.0, white(0.22));
-        }
-        painter.rect_filled(Rect::from_min_max(track.min, pos2(head, track.bottom())), 0.0, GLOW);
+        let mut cuts = vec![0];
         if let Some(full) = self.full.get() {
-            for chapter in full.chapters.iter().skip(1) {
-                let x = place(chapter.start_position_ticks / TICKS_PER_MS);
-                painter.rect_filled(Rect::from_center_size(pos2(x, track.center().y), vec2(2.0 * k, track.height())), 0.0, PLATE);
-            }
+            cuts.extend(full.chapters.iter().skip(1).map(|c| c.start_position_ticks / TICKS_PER_MS));
         }
-        let head = head.clamp(track.left() + 2.0 * k, track.right() - 2.0 * k);
-        painter.rect_filled(Rect::from_min_max(pos2(head - 2.0 * k, track.top() - 3.0 * k), pos2(head + 2.0 * k, track.bottom())), 0.0, Color32::WHITE);
+        let painter = ui.painter();
+        let piece = |from: f32, to: f32, color: Color32| {
+            if to > from {
+                painter.rect_filled(Rect::from_min_max(pos2(from, track.top()), pos2(to, track.bottom())), 0.0, color);
+            }
+        };
+        for (i, start) in cuts.iter().enumerate() {
+            let from = place(*start) + if i > 0 { 1.5 * k } else { 0.0 };
+            let to = cuts.get(i + 1).map_or(track.right(), |next| place(*next) - 1.5 * k);
+            piece(from.max(head), to, white(0.3));
+            for segment in self.session.segments.iter().filter(|s| !segment_name(&s.kind).is_empty()) {
+                piece(from.max(head).max(place(segment.start_ticks / TICKS_PER_MS)), to.min(place(segment.end_ticks / TICKS_PER_MS)), white(0.3));
+            }
+            piece(from, to.min(head), TEXT);
+        }
+        let handle = pos2(head.clamp(track.left() + 3.0 * k, track.right() - 3.0 * k), track.center().y);
+        painter.rect_filled(Rect::from_center_size(handle, vec2(6.0, 20.0) * k), 0.0, TEXT);
         if self.waiting.is_some_and(|w| w.elapsed() > Duration::from_millis(400)) {
-            running(ui, track);
+            waiting(ui, track, Color32::TRANSPARENT, TEXT);
         }
 
         let at = |pos: Pos2| ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
@@ -877,6 +891,7 @@ impl PlayerPage {
     /// What is at this point of the film.
     fn preview(&mut self, ui: &mut Ui, cx: &Cx, position: f32, track: Rect, length: i64) {
         let k = self.k;
+        let zone_top = track.center().y - LINE * k / 2.0;
         let ms = (position * length as f32) as i64;
         let mut text = clock(ms);
         let mut sheet = None;
@@ -898,7 +913,7 @@ impl PlayerPage {
             text = format!("{text}    {}", segment_name(&segment.kind));
         }
         let picture = sheet.and_then(|(url, info, tile)| cx.images.get(&url).map(|(texture, _)| (texture, info, tile)));
-        let galley = layout(ui, &text, Weight::Medium, 14.0 * k, TEXT, 320.0 * k, 1);
+        let galley = layout(ui, &text, Weight::Medium, 15.5 * k, TEXT, 320.0 * k, 1);
         let line = galley.size().y + 8.0 * k;
         let size = match &picture {
             Some((_, info, _)) => vec2(240.0, 240.0 * info.height as f32 / info.width.max(1) as f32) * k,
@@ -906,8 +921,8 @@ impl PlayerPage {
         };
         let width = size.x.max(galley.size().x + 24.0 * k);
         let center = (track.left() + track.width() * position).clamp(track.left() + width / 2.0, (track.right() - width / 2.0).max(track.left() + width / 2.0));
-        let rect = Rect::from_min_max(pos2(center - width / 2.0, track.top() - 3.0 * k - size.y - line), pos2(center + width / 2.0, track.top() - 3.0 * k));
-        ui.painter().rect_filled(rect, 0.0, PLATE);
+        let rect = Rect::from_min_max(pos2(center - width / 2.0, zone_top - size.y - line), pos2(center + width / 2.0, zone_top));
+        ui.painter().rect_filled(rect, 0.0, SURFACE);
         ui.painter().galley(pos2(rect.left() + 12.0 * k, rect.bottom() - line + 4.0 * k), galley, TEXT);
         if let Some((texture, info, tile)) = picture {
             let still = Rect::from_min_size(pos2(center - size.x / 2.0, rect.top()), size);
@@ -971,6 +986,7 @@ impl PlayerPage {
             Panel::Episodes if self.choosing_season => (460.0, lines(seasons.len()), ROW - 12.0),
             Panel::Episodes => (460.0, self.episodes.get().map_or(4, |e| e.len().max(1)) as f32 * EPISODE, ROW - 12.0),
             Panel::Keys => (320.0 * columns as f32, KEYS.len().div_ceil(columns) as f32 * 28.0, 0.0),
+            Panel::Volume => (0.0, 0.0, 0.0),
             Panel::More => (300.0, lines(hidden.len()), 0.0),
         };
         let pad = 8.0 * k;
@@ -979,7 +995,7 @@ impl PlayerPage {
         let rect = Rect::from_min_size(pos2(left, floor - size.y), size);
         // Catches clicks that would pause the video.
         ui.interact(rect, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0.0, PLATE);
+        ui.painter().rect_filled(rect, 0.0, SURFACE);
         let inside = rect.shrink2(vec2(0.0, pad));
         let (body, foot) = inside.split_top_bottom_at_y(inside.bottom() - foot * k);
 
@@ -1060,11 +1076,16 @@ impl PlayerPage {
                 // The arrows have nothing to choose here.
                 page.menu.keyed = false;
             }),
+            Panel::Volume => {}
             Panel::More => self.list(ui, body, "more", |ui, page| {
                 for cell in hidden {
                     let detail = if cell.value.is_empty() { cell.key.to_owned() } else { format!("{}    {}", cell.value, cell.key) };
                     if page.entry(ui, cell.name, &detail, false) {
                         let keyed = page.menu.keyed;
+                        if cell.panel == Panel::Volume {
+                            page.mute();
+                            continue;
+                        }
                         page.open(cx, cell.panel, keyed);
                         ui.ctx().request_repaint();
                     }
@@ -1093,7 +1114,7 @@ impl PlayerPage {
                 }
                 let response = press(ui, name, "Choose season");
                 if response.hovered() || self.choosing_season {
-                    ui.painter().rect_filled(name, 0.0, white(HOVER));
+                    ui.painter().rect_filled(name, 0.0, SURFACE_HIGH);
                 }
                 if response.clicked() {
                     self.choosing_season = !self.choosing_season;
@@ -1101,7 +1122,7 @@ impl PlayerPage {
                     ui.ctx().request_repaint();
                 }
             }
-            let galley = layout(ui, &seasons[at].name, Weight::Medium, 15.0 * k, TEXT, name.width() - 20.0 * k, 1);
+            let galley = layout(ui, &seasons[at].name, Weight::Semibold, 19.0 * k, TEXT, name.width() - 20.0 * k, 1);
             ui.painter().galley(name.center() - galley.size() / 2.0, galley, TEXT);
         }
         if self.choosing_season {
@@ -1140,15 +1161,15 @@ impl PlayerPage {
         self.list(ui, body, &id, |ui, page| {
             for episode in &episodes {
                 let here = episode.id == current;
-                let (rect, clicked, ink) = page.line(ui, EPISODE, &episode.subtitle(), here);
+                let (rect, clicked, (ink, soft)) = page.line(ui, EPISODE, &episode.subtitle(), here);
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let still = Rect::from_min_size(rect.min + vec2(14.0, 3.0) * k, vec2(74.0, 42.0) * k);
+                let still = Rect::from_min_size(rect.min + vec2(42.0, 4.0) * k, vec2(78.0, 44.0) * k);
                 ui.painter().rect_filled(still, 0.0, SURFACE_HIGH);
                 picture(ui, cx, episode.wide().as_ref(), still, 0.0, 0.4, 1.0);
                 if let Some(progress) = episode.progress().filter(|_| !here) {
-                    progress_bar(ui.painter(), Rect::from_min_size(pos2(still.left(), still.bottom() - 3.0 * k), vec2(still.width(), 3.0 * k)), progress);
+                    progress_bar(ui.painter(), Rect::from_min_size(pos2(still.left(), still.bottom() - 4.0 * k), vec2(still.width(), 4.0 * k)), progress);
                 }
                 let state = match episode.progress() {
                     _ if here => "Playing".to_owned(),
@@ -1156,12 +1177,12 @@ impl PlayerPage {
                     Some(_) => format!("{} left", duration(episode.runtime_ms() - episode.resume_ms())),
                     None => duration(episode.runtime_ms()),
                 };
-                let state = layout(ui, &state, Weight::Regular, 13.0 * k, ink.gamma_multiply(0.7), 120.0 * k, 1);
+                let state = layout(ui, &state, Weight::Regular, 14.5 * k, soft, 120.0 * k, 1);
                 let x = rect.right() - 16.0 * k - state.size().x;
                 let number = episode.index_number.map(|n| n.to_string()).unwrap_or_default();
-                let number = layout(ui, &number, Weight::Regular, 14.0 * k, ink.gamma_multiply(0.7), 40.0 * k, 1);
+                let number = layout(ui, &number, Weight::Medium, 15.5 * k, soft, 40.0 * k, 1);
                 let left = still.right() + 12.0 * k;
-                let name = layout(ui, &episode.name, Weight::Medium, 14.0 * k, ink, x - left - 38.0 * k, 1);
+                let name = layout(ui, &episode.name, Weight::Medium, 15.5 * k, ink, x - left - 38.0 * k, 1);
                 for (x, galley) in [(left, number), (left + 26.0 * k, name), (x, state)] {
                     ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
                 }
@@ -1182,8 +1203,8 @@ impl PlayerPage {
         });
     }
 
-    /// One line to choose in a menu: where it is, whether it was chosen, and the colour for what is written on it.
-    fn line(&mut self, ui: &mut Ui, height: f32, name: &str, selected: bool) -> (Rect, bool, Color32) {
+    /// One line to choose in a menu: where it is, whether it was chosen, and the colours for what is written on it.
+    fn line(&mut self, ui: &mut Ui, height: f32, name: &str, selected: bool) -> (Rect, bool, (Color32, Color32)) {
         let k = self.k;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height * k), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name));
@@ -1196,27 +1217,27 @@ impl PlayerPage {
         if here && std::mem::take(&mut self.menu.reveal) {
             ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
         }
-        let lit = here && self.menu.keyed;
+        // One line is paper at a time: the one the keys are on, or the one under the pointer.
+        let lit = if self.menu.keyed { here } else { response.hovered() };
+        let ink = if lit { (INK, INK_DIM) } else { (TEXT, DIM) };
         if lit {
             ui.painter().rect_filled(rect, 0.0, TEXT);
-        } else if response.hovered() {
-            ui.painter().rect_filled(rect, 0.0, white(HOVER));
         }
         if selected {
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(4.0 * k, rect.height())), 0.0, GLOW);
+            ui.painter().text(rect.left_center() + vec2(14.0 * k, 0.0), Align2::LEFT_CENTER, icon::CHECK, Weight::Line.font(16.0 * k), ink.0);
         }
-        let clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked() || (lit && std::mem::take(&mut self.menu.enter));
-        (rect, clicked, if lit { Color32::BLACK } else { TEXT })
+        let clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked() || (lit && self.menu.keyed && std::mem::take(&mut self.menu.enter));
+        (rect, clicked, ink)
     }
 
     fn entry(&mut self, ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bool {
         let k = self.k;
-        let (rect, clicked, ink) = self.line(ui, ENTRY, name, selected);
-        let soft = ink.gamma_multiply(0.7);
-        let detail = layout(ui, detail, Weight::Regular, 13.0 * k, soft, rect.width() * 0.62, 1);
+        let (rect, clicked, (ink, soft)) = self.line(ui, ENTRY, name, selected);
+        let detail = layout(ui, &spaced(detail), Weight::Regular, 14.5 * k, soft, rect.width() * 0.62, 1);
         let x = rect.right() - 16.0 * k - detail.size().x;
-        let name = layout(ui, name, if selected { Weight::Semibold } else { Weight::Regular }, 15.0 * k, ink, x - rect.left() - 28.0 * k, 1);
-        ui.painter().galley(pos2(rect.left() + 16.0 * k, rect.center().y - name.size().y / 2.0), name, ink);
+        let left = rect.left() + 42.0 * k;
+        let name = layout(ui, name, Weight::Medium, 15.5 * k, ink, x - left - 12.0 * k, 1);
+        ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, ink);
         ui.painter().galley(pos2(x, rect.center().y - detail.size().y / 2.0), detail, soft);
         clicked
     }
@@ -1281,7 +1302,7 @@ impl PlayerPage {
         let width = (478.0 * k).min(ui.max_rect().width());
         let rect = Rect::from_min_max(corner - vec2(width, still.y), corner);
         ui.interact(rect, ui.scope_id().with("next"), Sense::click());
-        ui.painter().rect_filled(rect, 0.0, PLATE);
+        ui.painter().rect_filled(rect, 0.0, SURFACE);
         let mut x = rect.left();
         if width > 400.0 * k {
             let still = Rect::from_min_size(rect.min, still);
@@ -1293,27 +1314,27 @@ impl PlayerPage {
             Some(left) => format!("Next episode in {:.0} s", left.max(0.0).ceil()),
             None => "Next episode".to_owned(),
         };
-        let above = layout(ui, &above, Weight::Regular, 13.0 * k, DIM, 200.0 * k, 1);
+        let above = layout(ui, &above, Weight::Regular, 14.0 * k, DIM, 200.0 * k, 1);
         ui.painter().galley(pos2(x + 14.0 * k, rect.top() + 5.0 * k), above, DIM);
-        let name = layout(ui, &next.subtitle(), Weight::Medium, 15.0 * k, TEXT, rect.right() - x - 26.0 * k, 1);
+        let name = layout(ui, &spaced(&next.subtitle()), Weight::Semibold, 18.0 * k, TEXT, rect.right() - x - 26.0 * k, 1);
         ui.painter().galley(pos2(x + 14.0 * k, rect.top() + 21.0 * k), name, TEXT);
         let buttons = Rect::from_min_max(pos2(x, rect.bottom() - 52.0 * k), rect.max);
         let (now, later) = buttons.split_left_right_at_fraction(0.5);
         let mut exit = None;
         let response = press(ui, now, "Play now");
         ui.painter().rect_filled(now, 0.0, if response.hovered() { Color32::WHITE } else { TEXT });
-        paint_two(ui, now, "Enter", "", "Play now", Color32::BLACK, k);
+        paint_two(ui, now, "Enter", "", "Play now", (INK, INK_DIM), k);
         if response.clicked() {
             exit = Some(Exit::Play(next.clone()));
         }
         let response = press(ui, later, "Keep watching");
-        paint_cell(ui, later, "Esc", "", "Keep watching", response.hovered(), k);
+        paint_cell(ui, later, "Esc", "", "Keep watching", response.hovered(), false, k);
         if response.clicked() {
             self.stay = true;
         }
         if let Some(left) = left {
             let line = Rect::from_min_size(rect.min, vec2(rect.width() * (left / COUNTDOWN).clamp(0.0, 1.0), 3.0 * k));
-            ui.painter().rect_filled(line, 0.0, GLOW);
+            ui.painter().rect_filled(line, 0.0, TEXT);
             soon(ui, 30);
         }
         exit
@@ -1334,28 +1355,31 @@ impl PlayerPage {
         let mut close = escape;
 
         let side = margin(area.width());
-        let left = area.left() + ((area.width() - 1000.0 * k) / 2.0).max(side);
+        let left = area.left() + side;
         let column = Rect::from_min_max(pos2(left, area.top()), pos2((left + 640.0 * k).min(area.right() - side), area.bottom()));
         at(ui, column, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space((area.height() * 0.12).clamp(28.0, 130.0));
-                label(ui, &failure.title, Weight::Bold, 32.0 * k, TEXT, 3);
+                ui.add_space((area.height() * 0.09).clamp(28.0, 90.0));
+                let title = headline(ui, &failure.title, TEXT, ui.available_width(), 180.0);
+                let (place, response) = ui.allocate_exact_size(title.size(), Sense::hover());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &failure.title));
+                ui.painter().galley(place.min, title, TEXT);
                 ui.add_space(12.0 * k);
-                label(ui, &failure.message, Weight::Regular, 16.0 * k, TEXT, 12);
+                label(ui, &failure.message, Weight::Regular, 17.0 * k, TEXT, 12);
                 for (i, advice) in failure.engines.iter().enumerate() {
                     ui.add_space(if i == 0 { 28.0 } else { 22.0 } * k);
-                    label(ui, &advice.problem, Weight::Semibold, 16.0 * k, TEXT, 3);
+                    label(ui, &advice.problem, Weight::Semibold, 24.0 * k, TEXT, 3);
                     ui.add_space(4.0 * k);
                     match advice.advice.split_once("run: ") {
                         Some((before, command)) => {
                             let before = format!("{}:", before.trim_end().trim_end_matches(','));
-                            label(ui, &before, Weight::Regular, 15.0 * k, DIM, 3);
+                            label(ui, &before, Weight::Regular, 16.0 * k, DIM, 3);
                             ui.add_space(6.0 * k);
                             command_line(ui, command, k);
                         }
                         None => {
-                            label(ui, &advice.advice, Weight::Regular, 15.0 * k, DIM, 6);
+                            label(ui, &advice.advice, Weight::Regular, 16.0 * k, DIM, 6);
                         }
                     }
                     ui.add_space(8.0 * k);
@@ -1371,11 +1395,11 @@ impl PlayerPage {
                     close |= quiet_button(ui, "", "Back").clicked();
                 });
                 ui.add_space(34.0 * k);
-                label(ui, "What Lumen tried", Weight::Semibold, 13.0 * k, DIM, 1);
+                label(ui, "What Lumen tried", Weight::Semibold, 19.0 * k, TEXT, 1);
                 ui.add_space(4.0 * k);
-                label(ui, &failure.details, Weight::Regular, 13.0 * k, DIM, 30);
+                label(ui, &failure.details, Weight::Regular, 14.5 * k, DIM, 30);
                 ui.add_space(8.0 * k);
-                if link(ui, "Copy this for a bug report", 13.0 * k, DIM).clicked() {
+                if link(ui, "Copy this for a bug report", 15.0 * k, TEXT).clicked() {
                     ui.ctx().copy_text(format!("Lumen {} on {}\n{}\n{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, failure.title, failure.details));
                 }
                 ui.add_space(40.0);
@@ -1419,6 +1443,11 @@ fn delay_text(ms: i64) -> String {
     }
 }
 
+/// Facts are set apart by space alone.
+fn spaced(text: &str) -> String {
+    text.replace("  ·  ", " · ").replace(" · ", "   ")
+}
+
 fn segment_name(kind: &str) -> &'static str {
     match kind {
         "Intro" => "Intro",
@@ -1431,7 +1460,12 @@ fn segment_name(kind: &str) -> &'static str {
 }
 
 /// Where the second line of a control begins.
-const VALUE: f32 = 27.0;
+const VALUE: f32 = 26.0;
+
+/// What words stand on over a video. The same everywhere, so the picture beside it stays as it is.
+fn band() -> Color32 {
+    black(0.8)
+}
 
 /// A place to click, before anything is painted on it.
 fn press(ui: &mut Ui, rect: Rect, name: &str) -> Response {
@@ -1445,31 +1479,31 @@ fn press(ui: &mut Ui, rect: Rect, name: &str) -> Response {
 }
 
 /// A name with its key above, what it is set to below.
-fn paint_cell(ui: &Ui, rect: Rect, name: &str, key: &str, value: &str, lit: bool, k: f32) {
-    if lit {
-        ui.painter().rect_filled(rect, 0.0, white(HOVER));
+#[allow(clippy::too_many_arguments)]
+fn paint_cell(ui: &Ui, rect: Rect, name: &str, key: &str, value: &str, hovered: bool, open: bool, k: f32) {
+    if open || hovered {
+        ui.painter().rect_filled(rect, 0.0, if open { TEXT } else { white(0.2) });
     }
-    paint_two(ui, rect, name, key, value, TEXT, k);
+    paint_two(ui, rect, name, key, value, if open { (INK, INK_DIM) } else { (TEXT, DIM) }, k);
 }
 
-fn paint_two(ui: &Ui, rect: Rect, name: &str, key: &str, value: &str, ink: Color32, k: f32) {
+fn paint_two(ui: &Ui, rect: Rect, name: &str, key: &str, value: &str, (ink, soft): (Color32, Color32), k: f32) {
     let x = rect.left() + 12.0 * k;
     let room = rect.width() - 20.0 * k;
-    let soft = ink.gamma_multiply(0.68);
-    let above = layout(ui, name, Weight::Regular, 12.0 * k, soft, room, 1);
+    let above = layout(ui, name, Weight::Regular, 13.5 * k, soft, room, 1);
     let after = x + above.size().x + 7.0 * k;
-    ui.painter().galley(pos2(x, rect.top() + 9.0 * k), above, soft);
+    ui.painter().galley(pos2(x, rect.top() + 7.0 * k), above, soft);
     if !key.is_empty() {
-        let key = layout(ui, key, Weight::Semibold, 12.0 * k, ink, 60.0 * k, 1);
-        ui.painter().galley(pos2(after, rect.top() + 9.0 * k), key, ink);
+        let key = layout(ui, key, Weight::Medium, 13.5 * k, ink, 60.0 * k, 1);
+        ui.painter().galley(pos2(after, rect.top() + 7.0 * k), key, ink);
     }
-    let value = layout(ui, value, Weight::Medium, 15.0 * k, ink, room, 1);
+    let value = layout(ui, value, Weight::Semibold, 18.0 * k, ink, room, 1);
     ui.painter().galley(pos2(x, rect.top() + VALUE * k), value, ink);
 }
 
 fn cell_width(ui: &Ui, name: &str, key: &str, value: &str, k: f32) -> f32 {
-    let head = layout(ui, name, Weight::Regular, 12.0 * k, DIM, 200.0 * k, 1).size().x + 7.0 * k + layout(ui, key, Weight::Semibold, 12.0 * k, DIM, 60.0 * k, 1).size().x;
-    let value = layout(ui, value, Weight::Medium, 15.0 * k, TEXT, 130.0 * k, 1).size().x;
+    let head = layout(ui, name, Weight::Regular, 13.5 * k, DIM, 200.0 * k, 1).size().x + 7.0 * k + layout(ui, key, Weight::Medium, 13.5 * k, DIM, 60.0 * k, 1).size().x;
+    let value = layout(ui, value, Weight::Semibold, 18.0 * k, TEXT, 130.0 * k, 1).size().x;
     // In steps, so that the row does not shuffle with every other name.
     ((head.max(value) + 24.0 * k) / (12.0 * k)).ceil() * 12.0 * k
 }
@@ -1478,7 +1512,7 @@ fn cell_width(ui: &Ui, name: &str, key: &str, value: &str, k: f32) -> f32 {
 fn glyph_cell(ui: &mut Ui, rect: Rect, glyph: &str, size: f32, name: &str) -> Response {
     let response = press(ui, rect, name);
     if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, white(HOVER));
+        ui.painter().rect_filled(rect, 0.0, white(0.2));
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, Weight::Icon.font(size), TEXT);
     response.on_hover_text(name)
@@ -1490,25 +1524,15 @@ fn offer(ui: &mut Ui, corner: Pos2, above: &str, text: &str, k: f32) -> bool {
     let rect = Rect::from_min_max(corner - vec2(width, ROW * k), corner);
     let response = press(ui, rect, text);
     ui.painter().rect_filled(rect, 0.0, if response.hovered() { Color32::WHITE } else { TEXT });
-    paint_two(ui, rect, above, "", text, Color32::BLACK, k);
+    paint_two(ui, rect, above, "", text, (INK, INK_DIM), k);
     response.clicked()
-}
-
-/// Something is on its way: a piece that travels along the line.
-fn running(ui: &Ui, line: Rect) {
-    let t = (ui.input(|i| i.time) as f32 * 0.7).fract();
-    let width = line.width() * 0.12;
-    let x = line.left() - width + (line.width() + width) * t;
-    let part = Rect::from_min_max(pos2(x, line.top()), pos2(x + width, line.bottom())).intersect(line);
-    ui.painter().rect_filled(part, 0.0, white(0.75));
-    soon(ui, 16);
 }
 
 /// Small print at the foot of a menu.
 fn note(ui: &Ui, rect: Rect, lines: &[&str], k: f32) {
     let mut y = rect.top() + 10.0 * k;
     for text in lines.iter().filter(|t| !t.is_empty()) {
-        let galley = layout(ui, text, Weight::Regular, 13.0 * k, DIM, rect.width() - 30.0 * k, 1);
+        let galley = layout(ui, &spaced(text), Weight::Regular, 14.0 * k, DIM, rect.width() - 30.0 * k, 1);
         let height = galley.size().y;
         ui.painter().galley(pos2(rect.left() + 16.0 * k, y), galley, DIM);
         y += height + 1.0 * k;
@@ -1526,18 +1550,18 @@ fn delay_line(ui: &mut Ui, rect: Rect, keys: &str, delay: i64, k: f32) -> Option
     for (rect, name, step) in [(earlier, "Earlier", -100), (later, "Later", 100)] {
         let response = press(ui, rect, name);
         if response.hovered() {
-            ui.painter().rect_filled(rect, 0.0, white(HOVER));
+            ui.painter().rect_filled(rect, 0.0, SURFACE_HIGH);
         }
-        let galley = layout(ui, name, Weight::Medium, 14.0 * k, TEXT, rect.width(), 1);
+        let galley = layout(ui, name, Weight::Semibold, 17.0 * k, TEXT, rect.width(), 1);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
         if response.clicked() {
             by = Some(step);
         }
     }
-    let text = layout(ui, &text, Weight::Regular, 14.0 * k, TEXT, 130.0 * k, 1);
+    let text = layout(ui, &text, Weight::Medium, 15.5 * k, TEXT, 130.0 * k, 1);
     let x = rect.left() + 16.0 * k + text.size().x + 12.0 * k;
     ui.painter().galley(pos2(rect.left() + 16.0 * k, row.center().y - text.size().y / 2.0), text, TEXT);
-    let keys = layout(ui, keys, Weight::Regular, 12.0 * k, DIM, 90.0 * k, 1);
+    let keys = layout(ui, keys, Weight::Regular, 13.5 * k, DIM, 90.0 * k, 1);
     ui.painter().galley(pos2(x, row.center().y - keys.size().y / 2.0), keys, DIM);
     by
 }
@@ -1558,8 +1582,8 @@ fn command_line(ui: &mut Ui, command: &str, k: f32) {
         ui.data_mut(|d| d.insert_temp(copied, true));
     }
     let done = ui.data(|d| d.get_temp::<bool>(copied)).unwrap_or(false);
-    ui.painter().rect_filled(button, 0.0, if response.hovered() || response.has_focus() { white(0.2) } else { SURFACE_HIGH });
-    let word = layout(ui, if done { "Copied" } else { "Copy" }, Weight::Medium, 14.0 * k, TEXT, 80.0 * k, 1);
+    ui.painter().rect_filled(button, 0.0, if response.hovered() || response.has_focus() { BACKGROUND } else { SURFACE_HIGH });
+    let word = layout(ui, if done { "Copied" } else { "Copy" }, Weight::Semibold, 17.0 * k, TEXT, 80.0 * k, 1);
     ui.painter().galley(button.center() - word.size() / 2.0, word, TEXT);
 }
 
@@ -1571,9 +1595,9 @@ pub fn key_table(ui: &mut Ui, columns: usize, k: f32) {
     let width = rect.width() / columns as f32;
     for (i, (key, does)) in KEYS.iter().enumerate() {
         let corner = rect.min + vec2((i / rows) as f32 * width + 16.0 * k, (i % rows) as f32 * 28.0 * k + 3.0 * k);
-        let key = layout(ui, key, Weight::Semibold, 14.0 * k, TEXT, 116.0 * k, 1);
+        let key = layout(ui, key, Weight::Medium, 15.0 * k, TEXT, 116.0 * k, 1);
         ui.painter().galley(corner, key, TEXT);
-        let does = layout(ui, does, Weight::Regular, 14.0 * k, DIM, width - 146.0 * k, 1);
+        let does = layout(ui, does, Weight::Regular, 15.0 * k, DIM, width - 146.0 * k, 1);
         ui.painter().galley(corner + vec2(120.0 * k, 0.0), does, DIM);
     }
 }
