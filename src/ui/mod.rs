@@ -236,6 +236,11 @@ impl eframe::App for App {
         }
     }
 
+    /// Dark before anything is drawn, too.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        BACKGROUND.to_normalized_gamma_f32()
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -463,17 +468,20 @@ impl Main {
 
     /// The line of words at the top. It has its own ground; pictures begin below it.
     fn bar(&mut self, ui: &mut Ui) {
-        const GAP: f32 = 28.0;
         let area = ui.max_rect();
+        let small = area.width() < 480.0;
+        let gap = if small { 18.0 } else { 28.0 };
         let bar = Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT));
         ui.painter().rect_filled(bar, 0.0, BACKGROUND);
         window_drag(ui, bar);
 
         let mut select = None;
         let side = margin(area.width());
-        let left = bar.left() + if mac_buttons(ui) { side.max(124.0) } else { side };
+        let mut left = bar.left() + if mac_buttons(ui) { side.max(124.0) } else { side };
         // The way back, in the margin, so that the words never move.
         if self.stack.len() > 1 {
+            // Unless the margin is too small for it.
+            left = left.max(bar.left() + 42.0);
             let place = Rect::from_center_size(pos2(left - 22.0, bar.center().y + 1.0), Vec2::splat(32.0));
             if at(ui, place, |ui| icon_button(ui, icon::ARROW_LEFT, 32.0, "Back", false, false)).clicked() {
                 self.cx.actions.push(Action::Back);
@@ -483,7 +491,7 @@ impl Main {
         let server = self.cx.settings.server.clone().unwrap_or_default();
         let mut right = bar.right() - side;
         // Only the start of a long name; the menu has all of it.
-        let person = NavWord::new(ui, &server.user_name, 130.0);
+        let person = NavWord::new(ui, &server.user_name, if small { 70.0 } else { 130.0 });
         right -= person.width();
         let account = person.show(ui, pos2(right, bar.center().y), "Account", egui::Role::Button, self.tab == Tab::Settings);
         egui::Popup::menu(&account).align(egui::RectAlign::BOTTOM_END).gap(0.0).show(|ui| {
@@ -501,7 +509,7 @@ impl Main {
             }
         });
         let search = NavWord::new(ui, "Search", 200.0);
-        right -= GAP + search.width();
+        right -= gap + search.width();
         if search.show(ui, pos2(right, bar.center().y), "Search", egui::Role::Tab, self.tab == Tab::Search).clicked() {
             select = Some(Tab::Search);
         }
@@ -511,9 +519,9 @@ impl Main {
         tabs.push((Tab::MyList, "My List".into()));
         let words: Vec<_> = tabs.into_iter().map(|(tab, name)| (NavWord::new(ui, &name, 220.0), tab, name)).collect();
         let more = NavWord::new(ui, "More", 200.0);
-        let room = right - GAP * 1.5 - left;
-        let all = words.iter().map(|(word, ..)| word.width() + GAP).sum::<f32>() - GAP;
-        let room = if all > room { room - more.width() - GAP } else { room };
+        let room = right - gap * 1.5 - left;
+        let all = words.iter().map(|(word, ..)| word.width() + gap).sum::<f32>() - gap;
+        let room = if all > room { room - more.width() - gap } else { room };
         let mut x = left;
         let mut rest = Vec::new();
         for (word, tab, name) in words {
@@ -525,7 +533,7 @@ impl Main {
             if word.show(ui, pos2(x, bar.center().y), &name, egui::Role::Tab, self.tab == tab).clicked() {
                 select = Some(tab);
             }
-            x += width + GAP;
+            x += width + gap;
         }
         if !rest.is_empty() {
             let current = rest.iter().any(|(tab, _)| *tab == self.tab);
@@ -622,7 +630,7 @@ pub fn portrait(ui: &Ui, images: Option<&Images>, client: &Client, user: &str, n
 }
 
 pub fn run() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([760.0, 520.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([340.0, 240.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon/lumen-256.png")) {
         viewport = viewport.with_icon(icon);
     }

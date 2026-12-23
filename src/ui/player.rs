@@ -605,7 +605,7 @@ impl PlayerPage {
         let room = area.right() - back.right() - 32.0 * k;
         let mut lines = vec![layout(ui, item.headline(), Weight::Bold, 40.0 * k, TEXT, room, 1)];
         let below = [item.subtitle(), facts[0].clone(), facts[1].clone()];
-        lines.extend(below.iter().filter(|f| !f.is_empty()).map(|f| layout(ui, &spaced(f), Weight::Medium, 16.0 * k, TEXT, room, 2)));
+        lines.extend(below.iter().filter(|f| !f.is_empty()).map(|f| layout(ui, f, Weight::Medium, 16.0 * k, TEXT, room, 2)));
         let size = lines.iter().fold(Vec2::ZERO, |size, g| vec2(size.x.max(g.size().x), size.y + g.size().y));
         let plate = Rect::from_min_max(area.min, pos2(back.right() + size.x + 24.0 * k, (back.top() + size.y + 18.0 * k).max(back.bottom())));
         ui.interact(plate, ui.scope_id().with("heading"), Sense::click());
@@ -1228,11 +1228,11 @@ impl PlayerPage {
         if here && std::mem::take(&mut self.menu.reveal) {
             ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
         }
-        // One line is paper at a time: the one the keys are on, or the one under the pointer.
+        // One line is lit at a time: the one the keys are on, or the one under the pointer.
         let lit = if self.menu.keyed { here } else { response.hovered() };
-        let ink = if lit { (INK, INK_DIM) } else { (TEXT, DIM) };
+        let ink = (TEXT, DIM);
         if lit {
-            ui.painter().rect_filled(rect, 0.0, TEXT);
+            ui.painter().rect_filled(rect, 0.0, SURFACE_HIGH);
         }
         if selected {
             ui.painter().text(rect.left_center() + vec2(14.0 * k, 0.0), Align2::LEFT_CENTER, icon::CHECK, Weight::Line.font(16.0 * k), ink.0);
@@ -1244,7 +1244,7 @@ impl PlayerPage {
     fn entry(&mut self, ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bool {
         let k = self.k;
         let (rect, clicked, (ink, soft)) = self.line(ui, ENTRY, name, selected);
-        let detail = layout(ui, &spaced(detail), Weight::Regular, 14.5 * k, soft, rect.width() * 0.62, 1);
+        let detail = layout(ui, detail, Weight::Regular, 14.5 * k, soft, rect.width() * 0.62, 1);
         let x = rect.right() - 16.0 * k - detail.size().x;
         let left = rect.left() + 42.0 * k;
         let name = layout(ui, name, Weight::Medium, 15.5 * k, ink, x - left - 12.0 * k, 1);
@@ -1330,7 +1330,7 @@ impl PlayerPage {
         };
         let above = layout(ui, &above, Weight::Regular, 14.0 * k, DIM, 200.0 * k, 1);
         ui.painter().galley(pos2(x + 14.0 * k, rect.top() + 5.0 * k), above, DIM);
-        let name = layout(ui, &spaced(&next.subtitle()), Weight::Semibold, 18.0 * k, TEXT, rect.right() - x - 26.0 * k, 1);
+        let name = layout(ui, &next.subtitle(), Weight::Semibold, 18.0 * k, TEXT, rect.right() - x - 26.0 * k, 1);
         ui.painter().galley(pos2(x + 14.0 * k, rect.top() + 21.0 * k), name, TEXT);
         let buttons = Rect::from_min_max(pos2(x, rect.bottom() - 52.0 * k), rect.max);
         let (now, later) = buttons.split_left_right_at_fraction(0.5);
@@ -1479,11 +1479,6 @@ fn delay_text(ms: i64) -> String {
     }
 }
 
-/// Facts are set apart by space alone.
-fn spaced(text: &str) -> String {
-    text.replace("  ·  ", " · ").replace(" · ", "   ")
-}
-
 fn segment_name(kind: &str) -> &'static str {
     match kind {
         "Intro" => "Intro",
@@ -1568,7 +1563,7 @@ fn offer(ui: &mut Ui, corner: Pos2, above: &str, text: &str, k: f32) -> bool {
 fn note(ui: &Ui, rect: Rect, lines: &[&str], k: f32) {
     let mut y = rect.top() + 10.0 * k;
     for text in lines.iter().filter(|t| !t.is_empty()) {
-        let galley = layout(ui, &spaced(text), Weight::Regular, 14.0 * k, DIM, rect.width() - 30.0 * k, 1);
+        let galley = layout(ui, text, Weight::Regular, 14.0 * k, DIM, rect.width() - 30.0 * k, 1);
         let height = galley.size().y;
         ui.painter().galley(pos2(rect.left() + 16.0 * k, y), galley, DIM);
         y += height + 1.0 * k;

@@ -105,7 +105,7 @@ impl Details {
                 }
                 ui.add_space(6.0);
             }
-            let name = headline(ui, &item.name, TEXT, place.words.width(), if next_to { place.picture.height() * 0.42 } else { 150.0 });
+            let name = headline(ui, &item.name, TEXT, place.words.width(), if next_to { place.picture.height() * 0.42 } else { (ui.ctx().content_rect().height() * 0.25).min(150.0) });
             let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
             ui.painter().galley(rect.min, name, TEXT);
@@ -191,10 +191,6 @@ impl Details {
         let text_width = if next_to { (room * 0.4).min(560.0) } else { room.min(620.0) };
 
         let (height, ()) = column(ui, left, text_width, |ui| {
-            if let Some(line) = item.taglines.first().filter(|t| !t.is_empty()) {
-                label(ui, line, Weight::Semibold, 22.0, TEXT, 3);
-                ui.add_space(8.0);
-            }
             if let Some(text) = overview {
                 reading(ui, text, 9, &mut self.more);
                 ui.add_space(18.0);
@@ -257,8 +253,8 @@ impl Details {
     }
 
     fn buttons(&mut self, ui: &mut Ui, cx: &mut Cx, item: &Item) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 10.0);
             let target = self.target().unwrap_or_else(|| item.clone());
             let verb = if target.progress().is_some() { "Resume" } else { "Play" };
             let text = if item.is("Series") { format!("{verb} {}", target.episode_code().unwrap_or_default()) } else { verb.to_owned() };
@@ -484,7 +480,7 @@ fn tracks(ui: &mut Ui, cx: &mut Cx, item: &Item) {
         let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, 34.0), Sense::hover());
         ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, TEXT);
     };
-    let summary = source.summary().replace(" · ", "   ");
+    let summary = source.summary();
     if item.media_sources.len() > 1 {
         line(ui, "Version", &mut |ui| {
             text_dropdown(ui, &summary, |ui| {
@@ -547,7 +543,7 @@ fn episode_line(ui: &mut Ui, cx: &mut Cx, episode: &Item, current: bool, open: b
     let room = ui.available_width();
     // The number stands in front where there is space for it, otherwise it joins the name.
     let number = if room >= 620.0 { NUMBER } else { 0.0 };
-    let still = (room * 0.22).clamp(150.0, 208.0);
+    let still = (room * 0.22).clamp(if room < 460.0 { 110.0 } else { 150.0 }, 208.0);
     let still = vec2(still, still * 9.0 / 16.0);
     let width = (room - number - still.x - 20.0).min(620.0);
     let overview = layout(ui, episode.overview.as_deref().unwrap_or(""), Weight::Regular, 15.0, DIM, width, if open { 40 } else { 2 });

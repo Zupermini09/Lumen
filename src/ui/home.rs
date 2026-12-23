@@ -48,7 +48,7 @@ impl Home {
         list
     }
 
-    /// The last thing that was started, large, with the others by name next to it. Returns those that found no place.
+    /// The last thing that was started, large, with the others by name next to it. Returns them if there are too many for that.
     fn top(&mut self, ui: &mut Ui, cx: &mut Cx, mut started: Vec<Item>) -> Vec<Item> {
         // Nothing under way: the newest film or show there is.
         let fresh = started.is_empty();
@@ -66,7 +66,14 @@ impl Home {
             return Vec::new();
         };
         let art = |item: &Item| item.backdrop().or_else(|| item.wide()).or_else(|| item.poster());
-        let place = opening_with(ui, page, started.iter().any(|i| art(i).is_some()));
+        let mut place = opening_with(ui, page, started.iter().any(|i| art(i).is_some()));
+        if place.words.right() <= place.picture.left() {
+            // The first row of cards below has to be whole, or the page looks cut off.
+            let window = ui.ctx().content_rect().height() - NAV_HEIGHT;
+            let row = card_size(CardShape::Poster, measure(CardShape::Poster, page.width(), 100).1).y + 88.0;
+            let bottom = place.picture.top() + (window - row).max(window * 0.45);
+            place.picture.max.y = place.picture.bottom().min(bottom);
+        }
         let mut words = place.words;
         let next_to = words.right() <= place.picture.left();
         if next_to {
@@ -82,14 +89,15 @@ impl Home {
         }
 
         const LINE: f32 = 36.0;
-        let rest = &started[1..];
+        // A few stand next to the picture by name. More than there is room for get a row of pictures below instead.
+        let all = &started[1..];
+        let fit = if next_to { ((words.height() - 244.0) / LINE).clamp(0.0, 4.0) as usize } else { 4 };
+        let rest = if all.len() <= fit { all } else { &[] };
         let mut pointed = None;
-        let mut taken = 0;
         let bottom = beside(ui, &place, &lead.id, |ui| {
-            let top = ui.cursor().top();
-            let many = rest.len().min(4) as f32;
-            let room = if next_to { words.height() - 170.0 - if rest.is_empty() { 0.0 } else { 58.0 + many * LINE } } else { 120.0 };
-            let name = headline(ui, lead.headline(), TEXT, words.width(), room.max(80.0));
+            let many = rest.len() as f32;
+            let room = if next_to { words.height() - 170.0 - if rest.is_empty() { 0.0 } else { 58.0 + many * LINE } } else { (ui.ctx().content_rect().height() * 0.25).min(120.0) };
+            let name = headline(ui, lead.headline(), TEXT, words.width(), room.max(if next_to { 80.0 } else { 50.0 }));
             let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lead.headline()));
             ui.painter().galley(rect.min, name, TEXT);
@@ -116,9 +124,7 @@ impl Home {
             ui.add_space(26.0);
             label(ui, "Also started", Weight::Medium, 15.5, DIM, 1);
             ui.add_space(4.0);
-            // As many as there is room for next to the picture.
-            taken = if next_to { ((words.height() - (ui.cursor().top() - top) + 2.0) / LINE).floor().max(1.0) as usize } else { 4 }.min(rest.len());
-            for item in &rest[..taken] {
+            for item in rest {
                 let (rect, response) = ui.push_id(&item.id, |ui| ui.allocate_exact_size(vec2(words.width(), LINE), Sense::click())).inner;
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Resume {} {}", item.headline(), item.subtitle())));
                 let ground = Rect::from_min_max(rect.min - vec2(10.0, 0.0), rect.max);
@@ -142,7 +148,7 @@ impl Home {
             ui.ctx().request_repaint();
         }
         ui.add_space(bottom - page.top());
-        rest[taken..].to_vec()
+        if rest.is_empty() { all.to_vec() } else { Vec::new() }
     }
 
     /// Films nobody here has seen, by how long they take.
@@ -234,7 +240,7 @@ impl Page for Home {
             }
             let rest = self.top(ui, cx, started);
             ui.add_space(36.0);
-            shelf(ui, cx, "More that was started", Some(&rest), CardShape::Wide, true);
+            shelf(ui, cx, "Also started", Some(&rest), CardShape::Wide, true);
             let mut shown = false;
             for i in 0..self.latest.len() {
                 let (library, latest) = &mut self.latest[i];

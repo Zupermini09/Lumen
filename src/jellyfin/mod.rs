@@ -134,10 +134,10 @@ pub struct Filter {
     pub decade: Option<i32>,
 }
 
-const LIST_FIELDS: &str = "fields=Overview,Genres,ChildCount&enableImageTypes=Primary,Thumb,Backdrop,Logo&imageTypeLimit=1";
+const LIST_FIELDS: &str = "fields=Overview,Genres,ChildCount&enableImageTypes=Primary,Thumb,Backdrop&imageTypeLimit=1";
 
 /// The same with who made it and who is in it. Heavier, so only for lists that say so.
-const CREDIT_FIELDS: &str = "fields=Overview,Genres,ChildCount,People&enableImageTypes=Primary,Thumb,Backdrop,Logo&imageTypeLimit=1";
+const CREDIT_FIELDS: &str = "fields=Overview,Genres,ChildCount,People&enableImageTypes=Primary,Thumb,Backdrop&imageTypeLimit=1";
 
 /// A connection to one server, signed in once `token` is set. Cheap to clone.
 #[derive(Clone)]

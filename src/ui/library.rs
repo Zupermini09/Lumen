@@ -9,7 +9,7 @@ use egui_phosphor::regular as icon;
 use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
-use crate::jellyfin::{Filter, ImageRef, Item, ItemList, Sort};
+use crate::jellyfin::{APART, Filter, ImageRef, Item, ItemList, Sort};
 
 const PAGE: usize = 100;
 
@@ -110,7 +110,7 @@ pub fn follow_focus(ui: &Ui) {
 const CARD_GAP: f32 = 16.0;
 
 /// Columns and the width of a card. A short list gets larger pictures.
-fn measure(shape: CardShape, page: f32, count: usize) -> (usize, f32) {
+pub fn measure(shape: CardShape, page: f32, count: usize) -> (usize, f32) {
     let room = page - margin(page) * 2.0;
     let wanted = match shape {
         CardShape::Poster | CardShape::Square if count > 14 => (page * 0.108).clamp(132.0, 200.0),
@@ -127,6 +127,29 @@ pub fn grid(ui: &mut Ui, salt: &str, shape: CardShape, count: usize, mut add: im
     places(ui, salt, count, columns, card_size(shape, width).y, vec2(CARD_GAP, 16.0), |ui, i, _| add(ui, i, width));
 }
 
+/// So few that cards would leave the page empty and look lost: large pictures with what they are about next to them.
+pub const FEW: usize = 3;
+
+pub fn few(ui: &mut Ui, cx: &mut Cx, salt: &str, shape: CardShape, items: &[Item]) {
+    let page = ui.available_width();
+    let columns = if page >= 1000.0 { items.len().max(1) } else { 1 };
+    let size = match shape {
+        CardShape::Wide if page < 700.0 => vec2(144.0, 81.0),
+        CardShape::Wide if columns > 2 => vec2(208.0, 117.0),
+        CardShape::Wide => vec2(352.0, 198.0),
+        _ if page < 480.0 => vec2(88.0, 132.0),
+        _ => vec2(168.0, 252.0),
+    };
+    let size = if shape == CardShape::Square { Vec2::splat(size.x) } else { size };
+    places(ui, salt, items.len(), columns, size.y, vec2(36.0, 20.0), |ui, i, place| {
+        let item = &items[i];
+        let mut entry = Entry::new(item, size);
+        entry.second = facts([item.subtitle(), if item.is("Series") { to_watch(item).unwrap_or_default() } else { runtime(item) }]);
+        entry.text = item.overview.clone().unwrap_or_default();
+        entry.show_item(ui, cx, place, item, item.is_audio());
+    });
+}
+
 /// One line of cards with its name above, cut to what fits instead of running out of the window. A word opens the rest.
 pub fn shelf(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shape: CardShape, plays: bool) {
     if items.is_some_and(|i| i.is_empty()) {
@@ -139,8 +162,6 @@ pub fn shelf(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shap
     // Few columns: two lines, or there is hardly anything to choose from.
     let fits = match shape {
         CardShape::Poster | CardShape::Square if columns < 6 => columns * 2,
-        // Two or three left out are not worth a click.
-        CardShape::Wide if count <= columns * 2 => columns * 2,
         _ => columns,
     };
     let shown = if all { count } else { count.min(fits) };
@@ -189,7 +210,7 @@ pub fn empty_card(ui: &mut Ui, shape: CardShape, width: f32) {
     ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(width, shape.height(width))), 0.0, SURFACE);
 }
 
-/// A small picture with words next to it. The words turn to paper under the pointer.
+/// A small picture with words next to it. The words get a step of light under the pointer.
 #[derive(Default)]
 pub struct Entry {
     pub image: Option<ImageRef>,
@@ -214,7 +235,7 @@ impl Entry {
             image: if wide { item.wide().or_else(|| item.poster()) } else { item.poster().or_else(|| item.wide()) },
             picture,
             name: item.headline().to_owned(),
-            second: item.subtitle().replace(" · ", "  "),
+            second: item.subtitle(),
             played: item.user_data.played,
             progress: item.progress(),
             ..Default::default()
@@ -230,9 +251,9 @@ impl Entry {
         let picture = Rect::from_min_size(rect.min, self.picture);
         let words = Rect::from_min_max(pos2(picture.right(), rect.top()), rect.max);
         let pointed = response.hovered() || response.has_focus() || response.context_menu_opened();
-        let (color, dim) = if pointed { (INK, INK_DIM) } else { (TEXT, DIM) };
+        let (color, dim) = (TEXT, DIM);
         if pointed {
-            ui.painter().rect_filled(words, 0.0, TEXT);
+            ui.painter().rect_filled(words, 0.0, SURFACE_HIGH);
         }
         if self.picture.x > 0.0 {
             if self.person {
@@ -258,11 +279,14 @@ impl Entry {
             ends.push((if i == 0 { words.right() - 12.0 - galley.size().x } else { right }, galley));
         }
         let width = right - left;
-        let name = layout(ui, &self.name, Weight::Semibold, 18.0, color, width, if self.text.is_empty() && self.picture.y > 70.0 { 2 } else { 1 });
+        // Next to a large picture the words grow with it.
+        let large = self.picture.y >= 180.0;
+        let (name_size, text_size) = if large { (28.0, 16.5) } else { (18.0, 14.5) };
+        let name = layout(ui, &self.name, Weight::Semibold, name_size, color, width.min(620.0), if large || (self.text.is_empty() && self.picture.y > 70.0) { 2 } else { 1 });
         let second = (!self.second.is_empty()).then(|| layout(ui, &self.second, Weight::Regular, 14.5, dim, width, 1));
         let head = name.size().y + second.as_ref().map_or(0.0, |s| s.size().y);
-        let rows = ((rect.height() - head - 16.0) / 20.6).floor() as usize;
-        let text = (!self.text.is_empty() && rows > 0).then(|| layout(ui, &self.text, Weight::Regular, 14.5, color, width.min(620.0), rows));
+        let rows = ((rect.height() - head - 16.0) / (text_size * 1.42)).floor() as usize;
+        let text = (!self.text.is_empty() && rows > 0).then(|| layout(ui, &self.text, Weight::Regular, text_size, color, width.min(620.0), rows));
         // Words with something to read below them start at the top, all others are in the middle.
         let mut y = if text.is_some() { rect.top() + 6.0 } else { rect.center().y - head / 2.0 };
         let middle = y + name.size().y / 2.0;
@@ -293,7 +317,7 @@ impl Entry {
 
 /// Facts that are there, with space between them.
 pub fn facts(parts: impl IntoIterator<Item = String>) -> String {
-    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("   ")
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(APART)
 }
 
 pub fn runtime(item: &Item) -> String {
@@ -541,9 +565,9 @@ impl Library {
             let rect = Rect::from_min_size(pos2(area.right() - margin(area.width()) / 2.0 - 12.0, top + i as f32 * step), vec2(24.0, step));
             let response = ui.interact(rect, ui.scope_id().with(("letter", i)), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Go to {letter}")));
-            let color = if response.hovered() { INK } else { DIM };
+            let color = if response.hovered() { TEXT } else { DIM };
             if response.hovered() {
-                ui.painter().rect_filled(rect, 0.0, TEXT);
+                ui.painter().rect_filled(rect, 0.0, SURFACE_HIGH);
             }
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, Weight::Semibold.font(15.0), color);
             if response.clicked() {
@@ -662,6 +686,9 @@ impl Page for Library {
                 self.set(ui, cx, count);
             } else if lines {
                 self.table(ui, cx, count);
+            } else if self.total.is_some_and(|t| t <= FEW) {
+                let items: Vec<Item> = (0..count).filter_map(|i| self.item(cx, i)).collect();
+                few(ui, cx, "library", shape, &items);
             } else {
                 let by = self.filter.sort;
                 grid(ui, "library", shape, count, |ui, i, width| match self.item(cx, i) {
@@ -737,22 +764,31 @@ impl Page for MyList {
             };
             // Alone on the page they need no heading of their own.
             let mixed = [films.is_empty(), shows.is_empty(), episodes.is_empty()].iter().filter(|e| !**e).count() > 1;
+            ui.add_space(if mixed { 20.0 } else { 8.0 });
             if !films.is_empty() {
                 if mixed {
                     heading(ui, "Movies");
                 }
-                grid(ui, "films", CardShape::Poster, films.len(), |ui, i, width| {
-                    let mut item = films[i].clone();
-                    item.note = Some(runtime(&item)).filter(|r| !r.is_empty());
-                    show_card(ui, cx, &item, CardShape::Poster, width, false);
-                });
+                if films.len() <= FEW {
+                    few(ui, cx, "films", CardShape::Poster, films);
+                } else {
+                    grid(ui, "films", CardShape::Poster, films.len(), |ui, i, width| {
+                        let mut item = films[i].clone();
+                        item.note = Some(runtime(&item)).filter(|r| !r.is_empty());
+                        show_card(ui, cx, &item, CardShape::Poster, width, false);
+                    });
+                }
                 ui.add_space(20.0);
             }
             if !shows.is_empty() {
                 if mixed {
                     heading(ui, "Shows");
                 }
-                grid(ui, "shows", CardShape::Wide, shows.len(), |ui, i, width| show_card(ui, cx, &shows[i], CardShape::Wide, width, false));
+                if shows.len() <= FEW {
+                    few(ui, cx, "shows", CardShape::Wide, shows);
+                } else {
+                    grid(ui, "shows", CardShape::Wide, shows.len(), |ui, i, width| show_card(ui, cx, &shows[i], CardShape::Wide, width, false));
+                }
                 ui.add_space(20.0);
             }
             if !episodes.is_empty() {

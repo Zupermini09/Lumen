@@ -1,4 +1,4 @@
-//! Finding the server and signing in: a lit screen in a dark hall, the same picture as the icon.
+//! Finding the server and signing in: a dark screen in a darker hall, the same picture as the icon.
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,8 @@ use crate::jellyfin::{self, ApiError, AuthResult, Client, PublicInfo, QuickConne
 /// Fields, buttons and messages are at most this wide together.
 const COLUMN: f32 = 600.0;
 const FIELD: f32 = 52.0;
+/// The screen before the film starts: the red of the hall, a little nearer to the light.
+const SCREEN: Color32 = Color32::from_rgb(46, 13, 17);
 
 struct Found {
     client: Client,
@@ -190,7 +192,7 @@ impl SignIn {
         let stem = (area.width() * 0.22).clamp(96.0, 360.0);
         let foot = (area.height() * 0.23).clamp(104.0, 240.0);
         let screen = Rect::from_min_max(pos2(area.left() + stem, area.top()), pos2(area.right(), area.bottom() - foot));
-        ui.painter().rect_filled(screen, 0.0, TEXT);
+        ui.painter().rect_filled(screen, 0.0, SCREEN);
         let edge = (screen.width() * 0.055).clamp(32.0, 72.0);
         let name = layout(ui, "Lumen", Weight::Bold, foot * 0.62, TEXT, screen.width(), 1);
         // Set by the feet of the letters, not by the box around them.
@@ -213,10 +215,7 @@ impl SignIn {
         let ui = &mut child;
         ui.set_clip_rect(screen);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let visuals = ui.visuals_mut();
-        visuals.weak_text_color = Some(INK_DIM);
-        visuals.text_cursor.stroke = Stroke::new(3.0, INK);
-        visuals.selection.bg_fill = Color32::from_rgb(236, 176, 168);
+        ui.visuals_mut().text_cursor.stroke = Stroke::new(3.0, TEXT);
         let step = self.step;
         match step {
             Step::Server => self.server_step(ui),
@@ -240,7 +239,7 @@ impl SignIn {
         let words = layout(ui, notice, Weight::Medium, 16.0, TEXT, ui.available_width().min(COLUMN) - 32.0, 6);
         let (rect, response) = ui.allocate_exact_size(words.size() + vec2(32.0, 20.0), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice));
-        ui.painter().rect_filled(rect, 0.0, INK);
+        ui.painter().rect_filled(rect, 0.0, BACKGROUND);
         ui.painter().galley(rect.min + vec2(16.0, 10.0), words, TEXT);
     }
 
@@ -262,7 +261,7 @@ impl SignIn {
         let mut picked = None;
         if let Some(servers) = self.nearby.get().filter(|s| !s.is_empty()) {
             ui.add_space(32.0);
-            label(ui, "On your network", Weight::Medium, 15.0, INK_DIM, 1);
+            label(ui, "On your network", Weight::Medium, 15.0, DIM, 1);
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 for server in servers {
@@ -273,7 +272,7 @@ impl SignIn {
             });
         } else if self.nearby.loading() {
             ui.add_space(32.0);
-            label(ui, "Looking on your network", Weight::Medium, 15.0, INK_DIM, 1);
+            label(ui, "Looking on your network", Weight::Medium, 15.0, DIM, 1);
             ui.add_space(8.0);
             wait_here(ui);
         }
@@ -329,13 +328,13 @@ impl SignIn {
                     }
                     portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), picture);
                     if response.hovered() || response.has_focus() {
-                        ui.painter().rect_stroke(picture, 0.0, Stroke::new(5.0, INK), StrokeKind::Outside);
+                        ui.painter().rect_stroke(picture, 0.0, Stroke::new(5.0, TEXT), StrokeKind::Outside);
                     }
                     if busy && self.user.as_ref().is_some_and(|s| s.id == user.id) {
-                        waiting(ui, Rect::from_min_size(picture.left_bottom() - vec2(0.0, 6.0), vec2(face, 6.0)), INK, TEXT);
+                        waiting(ui, Rect::from_min_size(picture.left_bottom() - vec2(0.0, 6.0), vec2(face, 6.0)), SURFACE_HIGH, TEXT);
                     }
-                    let name = layout(ui, &user.name, Weight::Semibold, if face < 100.0 { 16.0 } else { 20.0 }, INK, face, 1);
-                    ui.painter().galley(picture.left_bottom() + vec2(0.0, 9.0), name, INK);
+                    let name = layout(ui, &user.name, Weight::Semibold, if face < 100.0 { 16.0 } else { 20.0 }, TEXT, face, 1);
+                    ui.painter().galley(picture.left_bottom() + vec2(0.0, 9.0), name, TEXT);
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !busy {
                         picked = Some(Some(user.clone()));
                     }
@@ -343,7 +342,7 @@ impl SignIn {
             });
         });
         let other = Rect::from_min_size(pos2(ui.cursor().left(), place.bottom() + 14.0), vec2(room.x, FIELD));
-        if at(ui, other, |ui| ink_button(ui, "Someone else", false)).clicked() && !busy {
+        if at(ui, other, |ui| word_button(ui, "Someone else", false)).clicked() && !busy {
             picked = Some(None);
         }
         if let Some(user) = picked {
@@ -397,7 +396,7 @@ impl SignIn {
             self.notice(ui);
             if codes {
                 ui.add_space(24.0);
-                if link(ui, "Use a code instead", 16.0, INK).clicked() && !self.quick.loading() {
+                if link(ui, "Use a code instead", 16.0, TEXT).clicked() && !self.quick.loading() {
                     self.notice = None;
                     self.quick = Loader::start(ui.ctx(), move || client.quick_connect_start());
                 }
@@ -412,19 +411,19 @@ impl SignIn {
     fn code_step(&mut self, ui: &mut Ui) {
         let code = self.code.as_ref().map(|c| c.code.clone()).unwrap_or_default();
         let room = ui.available_size();
-        label(ui, "Quick Connect", Weight::Semibold, 26.0, INK, 1);
+        label(ui, "Quick Connect", Weight::Semibold, 26.0, TEXT, 1);
         ui.add_space(4.0);
         // To be read from across the room, so as large as it goes.
-        let one = layout(ui, &code, Weight::Bold, 100.0, INK, f32::INFINITY, 1).size().x.max(1.0);
+        let one = layout(ui, &code, Weight::Bold, 100.0, TEXT, f32::INFINITY, 1).size().x.max(1.0);
         let size = (room.x / one * 100.0).min((room.y - 170.0).max(80.0));
-        let digits = layout(ui, &code, Weight::Bold, size, INK, f32::INFINITY, 1);
+        let digits = layout(ui, &code, Weight::Bold, size, TEXT, f32::INFINITY, 1);
         let (rect, response) = ui.allocate_exact_size(vec2(digits.size().x, size * 0.78), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &code));
-        ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, INK);
+        ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, TEXT);
         ui.add_space(16.0);
         ui.scope(|ui| {
             ui.set_max_width(room.x.min(COLUMN));
-            label(ui, "Open Jellyfin where you are signed in already, choose Quick Connect in the user menu and enter this code.", Weight::Regular, 17.0, INK, 4);
+            label(ui, "Open Jellyfin where you are signed in already, choose Quick Connect in the user menu and enter this code.", Weight::Regular, 17.0, TEXT, 4);
         });
         ui.add_space(20.0);
         wait_here(ui);
@@ -471,37 +470,37 @@ impl SignIn {
 /// What this step is about, in the largest type that fits.
 fn title(ui: &mut Ui, text: &str, height: f32) {
     let width = ui.available_width();
-    let large = layout(ui, text, Weight::Bold, height, INK, f32::INFINITY, 1);
+    let large = layout(ui, text, Weight::Bold, height, TEXT, f32::INFINITY, 1);
     // One line right across, unless that would make it small.
     let size = (height * width / large.size().x.max(1.0)).min(height);
-    let words = if size >= 48.0 { layout(ui, text, Weight::Bold, size, INK, f32::INFINITY, 1) } else { headline(ui, text, INK, width, 160.0) };
+    let words = if size >= 48.0 { layout(ui, text, Weight::Bold, size, TEXT, f32::INFINITY, 1) } else { headline(ui, text, TEXT, width, 160.0) };
     let (rect, response) = ui.allocate_exact_size(words.size(), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, text));
-    ui.painter().galley(rect.min, words, INK);
+    ui.painter().galley(rect.min, words, TEXT);
     ui.add_space(24.0);
 }
 
 /// Something is on its way.
 fn wait_here(ui: &mut Ui) {
     let (line, _) = ui.allocate_exact_size(vec2(160.0, 5.0), Sense::hover());
-    waiting(ui, line, Color32::from_rgb(232, 208, 200), INK);
+    waiting(ui, line, SURFACE_HIGH, TEXT);
 }
 
-/// A button on paper: a block of ink, or its outline.
-fn ink_button(ui: &mut Ui, text: &str, strong: bool) -> Response {
+/// A block of paper for what the page is for, an outline for anything else.
+fn word_button(ui: &mut Ui, text: &str, strong: bool) -> Response {
     let words = layout(ui, text, Weight::Semibold, 20.0, TEXT, 300.0, 1);
     let (rect, response) = ui.allocate_exact_size(vec2(words.size().x + 44.0, FIELD), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
-    let solid = strong || (response.hovered() && ui.is_enabled());
-    let fill = match (solid, response.hovered() && strong) {
-        (true, true) => BACKGROUND,
-        (true, false) => INK,
+    let pointed = response.hovered() && ui.is_enabled();
+    let fill = match (strong, pointed) {
+        (true, _) => TEXT,
+        (false, true) => SURFACE_HIGH,
         _ => Color32::TRANSPARENT,
     };
-    ui.painter().rect(rect, 0.0, fill, Stroke::new(2.0, INK), StrokeKind::Inside);
-    ui.painter().galley_with_override_text_color(rect.center() - words.size() / 2.0, words, if solid { TEXT } else { INK });
+    ui.painter().rect(rect, 0.0, fill, Stroke::new(2.0, if strong { fill } else { TEXT }), StrokeKind::Inside);
+    ui.painter().galley_with_override_text_color(rect.center() - words.size() / 2.0, words, if strong { INK } else { TEXT });
     if response.has_focus() {
-        ui.painter().rect_stroke(rect.expand(3.0), 0.0, Stroke::new(2.0, INK), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(3.0), 0.0, Stroke::new(2.0, TEXT), StrokeKind::Outside);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -521,7 +520,7 @@ struct Entry {
 /// A line to write on, with what belongs there above it. With `reveal` it hides what is typed, unless told otherwise.
 fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Option<&mut bool>, go: Option<Go>) -> Entry {
     let width = ui.available_width().min(COLUMN);
-    let above = label(ui, name, Weight::Medium, 15.0, INK_DIM, 1);
+    let above = label(ui, name, Weight::Medium, 15.0, DIM, 1);
     // Clickable, but no stop for the Tab key: that is the field inside.
     let (all, frame) = ui.allocate_exact_size(vec2(width, FIELD), Sense::CLICK);
     let button = go.as_ref().map(|go| layout(ui, go.name, Weight::Semibold, 20.0, TEXT, 300.0, 1).size().x + 44.0);
@@ -534,10 +533,10 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
         inner.max.x = eye.left() - 6.0;
     }
     let edit = egui::TextEdit::singleline(text)
-        .hint_text(egui::RichText::new(example).font(Weight::Regular.font(18.0)).color(INK_DIM))
+        .hint_text(egui::RichText::new(example).font(Weight::Regular.font(18.0)).color(FAINT))
         .password(hidden)
         .font(Weight::Semibold.font(27.0))
-        .text_color(INK)
+        .text_color(TEXT)
         .desired_width(inner.width())
         .margin(egui::Margin::ZERO)
         .align(Align2::LEFT_CENTER)
@@ -550,23 +549,23 @@ fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Opti
         look.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
         let on = look.hovered() || look.has_focus();
         if on {
-            ui.painter().rect_filled(eye, 0.0, INK);
+            ui.painter().rect_filled(eye, 0.0, SURFACE_HIGH);
         }
-        ui.painter().text(eye.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(20.0), if on { TEXT } else { INK });
+        ui.painter().text(eye.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(20.0), TEXT);
         if explained(look.on_hover_cursor(CursorIcon::PointingHand), name).clicked() {
             *reveal = !*reveal;
             response.request_focus();
         }
     }
     let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - if response.has_focus() { 4.0 } else { 2.0 }), rect.max);
-    ui.painter().rect_filled(line, 0.0, INK);
+    ui.painter().rect_filled(line, 0.0, TEXT);
     let mut gone = false;
     if let (Some(go), Some(button)) = (go, button) {
         let place = Rect::from_min_max(pos2(all.right() - button, all.top()), all.max);
-        gone = at(ui, place, |ui| ui.add_enabled_ui(go.ready && !go.busy, |ui| ink_button(ui, go.name, go.ready || go.busy)).inner).clicked();
+        gone = at(ui, place, |ui| ui.add_enabled_ui(go.ready && !go.busy, |ui| word_button(ui, go.name, go.ready || go.busy)).inner).clicked();
         if go.busy {
             // The line written on is the line that waits.
-            waiting(ui, Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), rect.max), Color32::from_rgb(232, 208, 200), INK);
+            waiting(ui, Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), rect.max), SURFACE_HIGH, TEXT);
         }
     }
     if frame.on_hover_cursor(CursorIcon::Text).clicked() {
@@ -580,9 +579,9 @@ fn server_line(ui: &mut Ui, server: &Nearby) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(COLUMN), 48.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &server.name));
     let on = response.hovered() || response.has_focus();
-    let (color, second, inset) = if on { (TEXT, DIM, 12.0) } else { (INK, INK_DIM, 0.0) };
+    let (color, second, inset) = (TEXT, DIM, if on { 12.0 } else { 0.0 });
     if on {
-        ui.painter().rect_filled(rect, 0.0, INK);
+        ui.painter().rect_filled(rect, 0.0, SURFACE_HIGH);
     }
     let address = layout(ui, server.address.split("://").last().unwrap_or_default(), Weight::Regular, 16.0, second, 240.0, 1);
     let name = layout(ui, &server.name, Weight::Semibold, 24.0, color, rect.width() - address.size().x - 48.0, 1);

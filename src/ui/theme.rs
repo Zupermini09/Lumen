@@ -7,27 +7,20 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 
-/// The colour of the hall. Everything is printed on it.
-pub const BACKGROUND: Color32 = Color32::from_rgb(58, 13, 18);
-/// Menus, panels and places where a picture is still missing: the same red with the light off.
-pub const SURFACE: Color32 = Color32::from_rgb(34, 7, 10);
-/// One step up from the hall, for what lies under the pointer.
-pub const SURFACE_HIGH: Color32 = Color32::from_rgb(88, 27, 33);
-/// White as paper is. Words, main buttons, whatever is switched on, how far something was watched.
-pub const TEXT: Color32 = Color32::from_rgb(255, 246, 238);
-pub const DIM: Color32 = Color32::from_rgb(219, 184, 177);
-pub const FAINT: Color32 = Color32::from_rgb(178, 134, 129);
-/// Words on paper.
-pub const INK: Color32 = Color32::from_rgb(44, 8, 12);
-pub const INK_DIM: Color32 = Color32::from_rgb(118, 74, 74);
-/// There is no accent colour: switched on is paper.
-pub const GLOW: Color32 = TEXT;
-/// Nor one for trouble, which says so in words.
-#[allow(dead_code)]
-pub const RED: Color32 = TEXT;
-
-/// Pictures have the corners they were shot with, and so has everything else.
-pub const CARD_RADIUS: f32 = 0.0;
+/// The hall with the light off: nearly black, and red where there is enough of it to see.
+pub const BACKGROUND: Color32 = Color32::from_rgb(20, 7, 9);
+/// Menus, panels and places where a picture is still missing.
+pub const SURFACE: Color32 = Color32::from_rgb(36, 14, 17);
+/// One step up, for what lies under the pointer.
+pub const SURFACE_HIGH: Color32 = Color32::from_rgb(70, 29, 34);
+/// White as paper is in low light. Words, and small marks: the main button, whatever is switched on, how far something was
+/// watched. Never a large surface.
+pub const TEXT: Color32 = Color32::from_rgb(242, 231, 222);
+pub const DIM: Color32 = Color32::from_rgb(190, 162, 156);
+pub const FAINT: Color32 = Color32::from_rgb(146, 114, 110);
+/// Words on paper. There is no accent colour, nor one for trouble, which says so in words.
+pub const INK: Color32 = Color32::from_rgb(28, 7, 10);
+pub const INK_DIM: Color32 = Color32::from_rgb(104, 68, 68);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -70,7 +63,7 @@ pub fn black(alpha: f32) -> Color32 {
 
 /// Space left and right of the page.
 pub fn margin(width: f32) -> f32 {
-    (width * 0.04).clamp(40.0, 80.0)
+    (width * 0.05).clamp(16.0, 40.0).max((width * 0.04).min(80.0))
 }
 
 pub fn install(ctx: &Context) {
@@ -160,10 +153,13 @@ pub fn layout(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, wi
 
 /// A title as large as it can be in this width, in at most three lines, and never with a word cut in two.
 pub fn headline(ui: &Ui, text: &str, color: Color32, width: f32, height: f32) -> Arc<Galley> {
-    const SIZES: [f32; 9] = [112.0, 100.0, 88.0, 76.0, 66.0, 56.0, 48.0, 40.0, 34.0];
-    for size in SIZES {
+    // Those below 34 are for a small card with a long word on it.
+    const SIZES: [f32; 14] = [112.0, 100.0, 88.0, 76.0, 66.0, 56.0, 48.0, 40.0, 34.0, 30.0, 26.0, 22.0, 19.0, 16.0];
+    let longest = text.split_whitespace().map(|word| layout(ui, word, Weight::Bold, 100.0, color, f32::INFINITY, 1).size().x).fold(0.0, f32::max);
+    for size in SIZES.into_iter().filter(|size| longest * size / 100.0 < width) {
         let galley = layout(ui, text, Weight::Bold, size, color, width, 3);
-        if !galley.elided && galley.size().x <= width && galley.size().y <= height {
+        // A little too high is better than too small to be a title.
+        if !galley.elided && (galley.size().y <= height || size <= 34.0) {
             return galley;
         }
     }

@@ -1,7 +1,7 @@
 //! The building blocks every page is made of.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
     epaint::RectShape,
     pos2, vec2,
 };
@@ -10,7 +10,7 @@ use egui_phosphor::regular as icon;
 use super::images::{cover, width_step};
 use super::theme::*;
 use super::{Action, Cx};
-use crate::jellyfin::{ApiError, ImageRef, Item};
+use crate::jellyfin::{APART, ApiError, ImageRef, Item};
 
 pub const NAV_HEIGHT: f32 = 64.0;
 
@@ -36,35 +36,7 @@ pub fn picture_url(ui: &Ui, cx: &Cx, url: &str, rect: Rect, radius: f32, focus: 
     fade >= 1.0
 }
 
-/// A rectangle whose colour runs from one side to the other.
-pub fn gradient(painter: &egui::Painter, rect: Rect, from: Color32, to: Color32, horizontal: bool) {
-    // Several steps along an eased curve: a straight ramp leaves a visible edge where it begins.
-    const STEPS: usize = 12;
-    let mut mesh = Mesh::default();
-    for i in 0..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        let eased = t * t * (3.0 - 2.0 * t);
-        let color = from.lerp_to_gamma(to, eased);
-        let (a, b) = if horizontal {
-            let x = egui::lerp(rect.x_range(), t);
-            (pos2(x, rect.top()), pos2(x, rect.bottom()))
-        } else {
-            let y = egui::lerp(rect.y_range(), t);
-            (pos2(rect.left(), y), pos2(rect.right(), y))
-        };
-        mesh.colored_vertex(a, color);
-        mesh.colored_vertex(b, color);
-        if i > 0 {
-            let n = (i * 2) as u32;
-            mesh.add_triangle(n - 2, n - 1, n);
-            mesh.add_triangle(n - 1, n, n + 1);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
 /// Where the picture and the words go at the top of a page that is about one film.
-#[allow(dead_code)]
 pub struct Opening {
     /// Uncut 16:9 against the right edge, or across the top of a narrow window. Nothing is written on it.
     pub picture: Rect,
@@ -73,7 +45,6 @@ pub struct Opening {
 }
 
 /// `page` is the place of the page as it is scrolled now, `window` how high the window is.
-#[allow(dead_code)]
 pub fn opening(page: Rect, window: f32) -> Opening {
     let side = margin(page.width());
     let top = page.top() + NAV_HEIGHT;
@@ -83,9 +54,10 @@ pub fn opening(page: Rect, window: f32) -> Opening {
         let words = Rect::from_min_max(pos2(page.left() + side, top + 28.0), pos2(picture.left() - 40.0, picture.bottom()));
         Opening { picture, words }
     } else {
-        let height = (window * 0.44).min(page.width() * 9.0 / 16.0);
+        // In a very low window only the words have room.
+        let (height, gap) = if window < 330.0 { (0.0, 4.0) } else { ((window * 0.44).min(page.width() * 9.0 / 16.0), 20.0) };
         let picture = Rect::from_min_size(pos2(page.left(), top), vec2(page.width(), height));
-        let words = Rect::from_min_max(pos2(page.left() + side, picture.bottom() + 20.0), pos2(page.right() - side, picture.bottom() + 260.0));
+        let words = Rect::from_min_max(pos2(page.left() + side, picture.bottom() + gap), pos2(page.right() - side, picture.bottom() + 260.0));
         Opening { picture, words }
     }
 }
@@ -95,23 +67,10 @@ pub fn backdrop(ui: &Ui, cx: &Cx, rect: Rect, image: Option<&ImageRef>, alpha: f
     picture(ui, cx, image, rect, 0.0, 0.2, alpha);
 }
 
-/// For words that have to stand on a moving picture, as in the player. Nowhere else.
-pub fn backdrop_shade(ui: &Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, 0.0, black(0.45));
-}
-
-/// The name of a film or show in our own type, growing upwards from `bottom_left`. Returns the height it takes.
-pub fn title_art(ui: &Ui, _cx: &Cx, _item: &Item, name: &str, bottom_left: Pos2, max: Vec2, _size: f32) -> f32 {
-    let galley = headline(ui, name, TEXT, max.x, max.y.max(60.0));
-    let height = galley.size().y;
-    ui.painter().galley(bottom_left - vec2(0.0, height), galley, TEXT);
-    height
-}
-
 /// Year, length, age rating and so on, set apart by space.
 pub fn meta_line(ui: &mut Ui, item: &Item, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(16.0, 2.0);
         let add = |ui: &mut Ui, text: &str| {
             let galley = layout(ui, text, Weight::Medium, 15.5, color, 400.0, 1);
             let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
@@ -192,7 +151,7 @@ fn labelled_button(ui: &mut Ui, glyph: &str, text: &str, strong: bool) -> Respon
     let (pointed, down) = (response.hovered(), response.is_pointer_button_down_on());
     let (fill, color) = match (strong, pointed) {
         (true, _) => (if down { DIM } else if pointed { Color32::WHITE } else { TEXT }, INK),
-        (false, true) => (if down { DIM } else { TEXT }, INK),
+        (false, true) => (if down { SURFACE } else { SURFACE_HIGH }, TEXT),
         (false, false) => (Color32::TRANSPARENT, TEXT),
     };
     ui.painter().rect(rect, 0.0, fill, Stroke::new(if strong { 0.0 } else { 2.0 }, TEXT), StrokeKind::Inside);
@@ -222,7 +181,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, name: &str, filled: bool
     let (fill, color) = match (lit, pointed) {
         (true, false) => (TEXT, INK),
         (true, true) => (Color32::WHITE, INK),
-        (false, true) => (white(0.20), TEXT),
+        (false, true) => (SURFACE_HIGH, TEXT),
         (false, false) => (Color32::TRANSPARENT, TEXT),
     };
     ui.painter().rect(rect, 0.0, fill, Stroke::new(if filled { 2.0 } else { 0.0 }, TEXT), StrokeKind::Inside);
@@ -246,7 +205,6 @@ pub fn back_button(ui: &mut Ui) -> Response {
 }
 
 /// A word that is on or off, such as a filter: on is paper with ink.
-#[allow(dead_code)]
 pub fn toggle_word(ui: &mut Ui, text: &str, on: bool) -> Response {
     let galley = layout(ui, text, Weight::Semibold, 17.0, TEXT, 260.0, 1);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 34.0), Sense::click());
@@ -281,7 +239,7 @@ pub fn title_dropdown(ui: &mut Ui, text: &str, contents: impl FnOnce(&mut Ui)) {
 }
 
 fn dropdown(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, contents: impl FnOnce(&mut Ui)) {
-    let galley = layout(ui, text, weight, size, color, 320.0, 1);
+    let galley = layout(ui, text, weight, size, color, (ui.available_width() - size * 1.15).clamp(60.0, 320.0), 1);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + size * 1.15, (size * 1.6).max(34.0)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, text));
     let around = rect.expand2(vec2(9.0, 0.0));
@@ -295,7 +253,8 @@ fn dropdown(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, 
     egui::Popup::menu(&response).gap(6.0).show(|ui| {
         ui.set_width(rect.width().max(230.0));
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().max_height(380.0).show(ui, contents);
+        let most = (ui.ctx().content_rect().height() * 0.7).min(380.0);
+        egui::ScrollArea::vertical().max_height(most).show(ui, contents);
     });
 }
 
@@ -319,14 +278,12 @@ pub fn track_choice(ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bo
     clicked
 }
 
-/// The line of a menu or list under the pointer turns to paper. Returns the colours for its words.
+/// The line of a menu or list under the pointer gets a step of light. Returns the colours for its words.
 pub fn menu_ground(ui: &Ui, response: &Response, rect: Rect) -> (Color32, Color32) {
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 0.0, TEXT);
-        (INK, INK_DIM)
-    } else {
-        (TEXT, DIM)
+        ui.painter().rect_filled(rect, 0.0, SURFACE_HIGH);
     }
+    (TEXT, DIM)
 }
 
 /// How far, and how much is left.
@@ -355,22 +312,6 @@ pub fn menu_line(ui: &mut Ui, glyph: &str, text: &str) -> bool {
         ui.close();
     }
     clicked
-}
-
-pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, name));
-    let changed = response.clicked();
-    if changed {
-        *on = !*on;
-    }
-    let rect_on = if *on { TEXT } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, 0.0, rect_on, Stroke::new(2.0, if *on || response.hovered() { TEXT } else { FAINT }), StrokeKind::Inside);
-    let half = Rect::from_center_size(rect.center() + vec2(if *on { 9.0 } else { -9.0 }, 0.0), Vec2::splat(14.0));
-    ui.painter().rect_filled(half, 0.0, if *on { INK } else { TEXT });
-    focus_ring(ui, &response, rect, 0.0);
-    response.on_hover_cursor(CursorIcon::PointingHand);
-    changed
 }
 
 // ---- Cards ----
@@ -446,16 +387,13 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32,
     let line = match item.progress() {
         Some(_) if plays && item.runtime_ms() > 0 => {
             let left = format!("{} left", duration(item.runtime_ms() - item.resume_ms()));
-            item.episode_code().map_or(left.clone(), |code| format!("{code}, {left}"))
+            item.episode_code().map_or(left.clone(), |code| format!("{code}{APART}{left}"))
         }
-        _ => match item.user_data.unplayed_item_count.filter(|c| *c > 0 && item.is("Series") && !item.user_data.played) {
-            Some(count) => format!("{}, {count} new", item.subtitle()),
-            None => item.subtitle(),
-        },
+        _ => item.subtitle(),
     };
     let line = match &item.note {
         Some(note) if line.is_empty() => note.clone(),
-        Some(note) => format!("{line}, {note}"),
+        Some(note) => format!("{line}{APART}{note}"),
         None => line,
     };
     let line = layout(ui, &line, Weight::Regular, 14.5, DIM, width, 1);
@@ -504,111 +442,6 @@ pub fn item_menu(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     }
 }
 
-/// How wide cards are in a page of this width.
-pub fn card_width(shape: CardShape, page: f32) -> f32 {
-    match shape {
-        CardShape::Poster => (page * 0.125).clamp(140.0, 210.0),
-        CardShape::Square => (page * 0.13).clamp(140.0, 210.0),
-        CardShape::Wide => (page * 0.215).clamp(230.0, 350.0),
-    }
-}
-
-pub fn section_title(ui: &mut Ui, title: &str) -> Response {
-    let side = margin(ui.available_width());
-    ui.horizontal(|ui| {
-        ui.add_space(side);
-        label(ui, title, Weight::Semibold, 26.0, TEXT, 1)
-    })
-    .inner
-}
-
-const GAP: f32 = 16.0;
-
-/// A titled row of cards that scrolls sideways.
-pub fn row(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shape: CardShape, plays: bool) {
-    if items.is_some_and(|i| i.is_empty()) {
-        return;
-    }
-    section_title(ui, title);
-    ui.add_space(4.0);
-    let width = card_width(shape, ui.available_width());
-    let count = items.map_or(8, |i| i.len());
-    strip(ui, title, count, card_size(shape, width), |ui, i| match items {
-        Some(items) => card(ui, cx, &items[i], shape, width, plays),
-        None => {
-            let (rect, _) = ui.allocate_exact_size(card_size(shape, width), Sense::hover());
-            let rect = Rect::from_min_size(rect.min, vec2(width, shape.height(width)));
-            ui.painter().rect_filled(rect, CARD_RADIUS, SURFACE.gamma_multiply(0.6));
-        }
-    });
-    ui.add_space(if shape == CardShape::Poster { 6.0 } else { 20.0 });
-}
-
-/// Things next to each other, across the whole page, with arrows to page through them.
-pub fn strip(ui: &mut Ui, id: &str, count: usize, size: Vec2, mut add: impl FnMut(&mut Ui, usize)) {
-    let side = margin(ui.available_width());
-    let page = ui.available_width();
-    let id = ui.scope_id().with(("strip", id));
-    let area = Rect::from_min_size(ui.cursor().min, vec2(page, size.y + 16.0));
-    let mut target: Option<f32> = ui.data(|d| d.get_temp(id)).flatten();
-    let mut scroll = egui::ScrollArea::horizontal()
-        .id_salt(id)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::OnTouch, ..Default::default() })
-        .auto_shrink([false, true]);
-    let position: f32 = ui.data(|d| d.get_temp(id.with("at"))).unwrap_or(0.0);
-    if let Some(goal) = target {
-        let next = position + (goal - position) * (1.0 - (-14.0 * ui.input(|i| i.stable_dt).min(0.05)).exp());
-        let next = if (goal - next).abs() < 1.0 { goal } else { next };
-        if next == goal {
-            target = None;
-        }
-        scroll = scroll.horizontal_scroll_offset(next);
-        ui.ctx().request_repaint();
-    }
-    let output = scroll.show(ui, |ui| {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            ui.add_space(side);
-            for i in 0..count {
-                add(ui, i);
-            }
-            ui.add_space(side - GAP);
-        });
-        ui.add_space(8.0);
-    });
-    let offset = output.state.clamped_offset().x;
-    let end = (output.content_size.x - page).max(0.0);
-    let over = ui.rect_contains_pointer(area);
-    for (forward, possible) in [(false, offset > 4.0), (true, offset < end - 4.0)] {
-        if !(over && possible) {
-            continue;
-        }
-        // Against the edge of the window, half way up the pictures.
-        let x = if forward { area.right() - 22.0 } else { area.left() + 22.0 };
-        let center = pos2(x, area.top() + 8.0 + (size.y - 64.0) / 2.0);
-        let rect = Rect::from_center_size(center, vec2(44.0, 64.0));
-        let arrow = ui.interact(rect, id.with(("arrow", forward)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, 0.0, if arrow.hovered() { Color32::WHITE } else { TEXT });
-        let glyph = if forward { icon::ARROW_RIGHT } else { icon::ARROW_LEFT };
-        ui.painter().text(center, Align2::CENTER_CENTER, glyph, Weight::Line.font(20.0), INK);
-        if arrow.clicked() {
-            let step = ((page - side * 2.0) / (size.x + GAP)).floor().max(1.0) * (size.x + GAP);
-            target = Some((target.unwrap_or(offset) + if forward { step } else { -step }).clamp(0.0, end));
-            ui.ctx().request_repaint();
-        }
-    }
-    // Scrolling by hand wins over an arrow that is still moving.
-    if over && ui.input(|i| i.smooth_scroll_delta().x != 0.0) {
-        target = None;
-    }
-    ui.data_mut(|d| {
-        d.insert_temp(id, target);
-        d.insert_temp(id.with("at"), offset);
-    });
-}
-
 // ---- Messages ----
 
 /// Waiting: a short piece of paper running along a line. `radius` is half its width.
@@ -643,7 +476,10 @@ pub fn message(ui: &mut Ui, title: &str, text: &str, button: Option<&str>) -> bo
         ui.add_space(side);
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - side).min(620.0));
-            label(ui, title, Weight::Bold, 56.0, TEXT, 3);
+            let name = headline(ui, title, TEXT, ui.available_width(), 120.0);
+            let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+            ui.painter().galley(rect.min, name, TEXT);
             ui.add_space(10.0);
             label(ui, text, Weight::Regular, 17.0, DIM, 6);
             if let Some(button) = button {

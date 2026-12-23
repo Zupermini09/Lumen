@@ -73,8 +73,9 @@ impl Search {
         ui.add_space(NAV_HEIGHT + 20.0);
         let mut down = false;
         inside(ui, |ui| {
-            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 78.0), Sense::hover());
-            let font = Weight::Bold.font(66.0);
+            let size = (ui.available_width() * 0.11).clamp(30.0, 66.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size + 12.0), Sense::hover());
+            let font = Weight::Bold.font(size);
             let inner = Rect::from_min_max(line.min, pos2(line.right() - 56.0, line.bottom() - 4.0));
             let edit = egui::TextEdit::singleline(&mut self.text)
                 .hint_text(egui::RichText::new("Title or person").font(font.clone()).color(FAINT))
@@ -182,7 +183,10 @@ impl Page for Search {
                 self.open = false;
                 cx.actions.push(Action::Open(item.clone()));
             }
-            if !found.titles.is_empty() {
+            if !found.titles.is_empty() && found.titles.len() <= FEW && !down {
+                few(ui, cx, "titles", CardShape::Poster, &found.titles);
+                ui.add_space(8.0);
+            } else if !found.titles.is_empty() {
                 places(ui, "titles", found.titles.len(), columns, 132.0, vec2(28.0, 16.0), |ui, i, place| {
                     let item = &found.titles[i];
                     let mut entry = Entry::new(item, vec2(88.0, 132.0));
