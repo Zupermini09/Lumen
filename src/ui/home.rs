@@ -272,7 +272,8 @@ impl Page for Home {
                 let shape = items.map_or(CardShape::Poster, |i| if i.first().is_some_and(|i| i.is("Episode")) { CardShape::Poster } else { CardShape::of(i) });
                 row(ui, cx, &title, items, shape, false);
             }
-            if items.is_empty() && !waiting && self.latest.is_empty() && !cx.libraries.is_empty() {
+            super::live::on_now_row(ui, cx, "On TV now", |_| true, 20);
+            if items.is_empty() && !waiting && self.latest.is_empty() && !cx.libraries.is_empty() && !cx.has_tv() {
                 ui.painter().text(area.center(), Align2::CENTER_CENTER, "Nothing here yet", Weight::Medium.font(18.0), DIM);
             }
             ui.add_space(30.0);

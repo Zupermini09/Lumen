@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use crate::config::{Settings, SubtitleMode};
-use crate::jellyfin::playback::{Plan, PlanError, PlanRequest, Report, ReportKind, Reporter};
-use crate::jellyfin::{Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
+use crate::jellyfin::playback::{LiveStream, Plan, PlanError, PlanRequest, Report, ReportKind, Reporter};
+use crate::jellyfin::{ApiError, Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
 use crate::player::{EngineKind, EngineProblem, Engines, FrameSink, OpenRequest, Phase, Playback, TrackKind};
 
 /// Why VLC gave up on a video that did play.
@@ -114,6 +114,17 @@ fn explain(history: &History, item: &str) -> Failure {
     Failure { title: format!("\"{item}\" would not play"), message, engines, details }
 }
 
+/// For a channel there is no file to blame, and other things to try.
+fn explain_channel(history: &History, channel: &str) -> Failure {
+    let failure = explain(history, channel);
+    if !history.iter().any(|(_, t)| matches!(t, Trouble::Playback(_))) {
+        return failure;
+    }
+    Failure { title: format!("No picture from {channel}"), message: NO_PICTURE.into(), engines: Vec::new(), ..failure }
+}
+
+const NO_PICTURE: &str = "Your server tuned in, but the channel sent nothing that can be shown. It may be off the air, or your TV provider may not allow another channel at the same time. Try again in a moment, or pick another channel.";
+
 fn pixels(source: &MediaSource) -> Option<u64> {
     let video = source.video()?;
     Some(u64::from(video.width?) * u64::from(video.height?))
@@ -143,6 +154,7 @@ struct Opened {
 
 struct Work {
     outcome: Outcome,
+    live_stream: Option<Arc<LiveStream>>,
     history: History,
     remaining: Vec<Step>,
 }
@@ -177,6 +189,12 @@ pub struct Picks {
 
 pub struct Session {
     pub item: Item,
+    /// A television channel: no beginning, no end, nothing to skip to.
+    pub live: bool,
+    live_stream: Option<Arc<LiveStream>>,
+    /// Paused since, and how far behind the broadcast earlier pauses have put us.
+    paused_at: Option<Instant>,
+    behind: Duration,
     client: Client,
     engines: Arc<Engines>,
     settings: Settings,
@@ -215,10 +233,17 @@ pub struct Session {
 impl Session {
     pub fn new(client: Client, engines: Arc<Engines>, reporter: Arc<Reporter>, settings: &Settings, (item, start_ms, picks): (Item, i64, Picks), wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (send, segments_loading) = channel();
-        let (segment_client, id) = (client.clone(), item.id.clone());
-        std::thread::spawn(move || send.send(segment_client.segments(&id)));
+        let live = item.is_channel();
+        if !live {
+            let (segment_client, id) = (client.clone(), item.id.clone());
+            std::thread::spawn(move || send.send(segment_client.segments(&id)));
+        }
         let mut session = Self {
-            length_ms: item.runtime_ms(),
+            live,
+            live_stream: None,
+            paused_at: None,
+            behind: Duration::ZERO,
+            length_ms: if live { 0 } else { item.runtime_ms() },
             item,
             client,
             engines,
@@ -264,13 +289,15 @@ impl Session {
         let (send, receive) = channel();
         let (client, engines, settings, wake) = (self.client.clone(), self.engines.clone(), self.settings.clone(), self.wake.clone());
         let (mut remaining, mut history) = (std::mem::take(&mut self.remaining), std::mem::take(&mut self.history));
-        let request = PlanRequest { item_id: self.item.id.clone(), audio_only: self.item.is_audio(), max_bitrate: self.max_bitrate, source_id: self.picks.source.clone(), ..Default::default() };
-        let open = OpenRequest { start_ms: self.position_ms, volume: self.volume, muted: self.muted, rate: self.rate, ..Default::default() };
+        let request = PlanRequest { item_id: self.item.id.clone(), audio_only: self.item.is_audio(), max_bitrate: self.max_bitrate, source_id: self.picks.source.clone(), live: self.live, ..Default::default() };
+        let open = OpenRequest { start_ms: if self.live { 0 } else { self.position_ms }, volume: self.volume, muted: self.muted, rate: self.rate, ..Default::default() };
         let picks = self.picks.clone();
+        let (reporter, mut live_stream) = (self.reporter.clone(), self.live_stream.take());
+        self.behind = Duration::ZERO;
         self.stage = Stage::Working(receive);
         std::thread::spawn(move || {
-            let outcome = work(&client, &engines, &settings, &wake, request, open, picks, &mut remaining, &mut history);
-            let _ = send.send(Work { outcome, history, remaining });
+            let outcome = work(&client, &engines, &settings, &wake, (&reporter, &mut live_stream), request, open, picks, &mut remaining, &mut history);
+            let _ = send.send(Work { outcome, live_stream, history, remaining });
             wake();
         });
     }
@@ -304,16 +331,27 @@ impl Session {
                 };
                 self.history = work.history;
                 self.remaining = work.remaining;
+                self.live_stream = work.live_stream;
                 self.stage = match work.outcome {
                     Outcome::Opened(opened) => Stage::Running(Running { opened: *opened, since: Instant::now(), started: None, playing_since: None, tracks_set: false, added: Vec::new() }),
+                    Outcome::Server(error) if self.live && !matches!(error, PlanError::Api(ApiError::Unreachable(_) | ApiError::SignedOut)) => Stage::Failed(Failure {
+                        title: format!("{} did not open", self.item.name),
+                        message: "Your server could not tune in to the channel. It may be off the air, or your TV provider may not allow another channel at the same time. Try again in a moment, or pick another channel.".into(),
+                        engines: Vec::new(),
+                        details: format!("{error:?}"),
+                    }),
                     Outcome::Server(error) => Stage::Failed(Failure {
                         title: "Your server could not send this video".into(),
                         message: error.to_string(),
                         engines: Vec::new(),
                         details: format!("{error:?}"),
                     }),
+                    Outcome::Exhausted if self.live => Stage::Failed(explain_channel(&self.history, &self.item.name)),
                     Outcome::Exhausted => Stage::Failed(explain(&self.history, &self.item.name)),
                 };
+                if matches!(self.stage, Stage::Failed(_)) {
+                    self.live_stream = None;
+                }
             }
             Stage::Running(_) => self.watch(),
             _ => {}
@@ -375,7 +413,7 @@ impl Session {
         }
         let Stage::Running(run) = &mut self.stage else { return };
         let length = run.opened.playback.length_ms();
-        if length > 0 {
+        if length > 0 && !self.live {
             self.length_ms = length;
         }
         if !matches!(phase, Phase::Ended | Phase::Failed(_)) {
@@ -396,6 +434,8 @@ impl Session {
             Phase::Ended if self.length_ms > 0 && self.position_ms < self.length_ms - 30_000 && self.position_ms < self.length_ms * 97 / 100 => {
                 self.reconnect("the stream ended early".into());
             }
+            // Television does not end.
+            Phase::Ended if self.live => self.reconnect("the broadcast stopped".into()),
             Phase::Ended => {
                 self.position_ms = self.length_ms;
                 self.finish();
@@ -429,6 +469,8 @@ impl Session {
             self.say("This video is too heavy for this computer, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && slow {
             self.say("This video is too heavy for VLC on this computer, so Lumen is using mpv");
+        } else if step.convert && self.live {
+            self.say("Your server is converting this channel");
         } else if step.convert && !self.history.is_empty() {
             self.say("This file did not play directly, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && engine_failed && !std::mem::replace(&mut self.told_backup, true) {
@@ -463,18 +505,21 @@ impl Session {
             self.stop_conversion();
             self.report(ReportKind::Stop);
             self.stage = Stage::Failed(Failure {
-                title: "The connection was lost".into(),
-                message: "Lumen kept losing the stream from your server. Check your internet connection, then press Try again to continue where you were.".into(),
+                title: if self.live { format!("{} stopped", self.item.name) } else { "The connection was lost".into() },
+                message: if self.live { "The channel keeps breaking off. It may have gone off the air, or something else is using your TV connection. Try again, or pick another channel." } else { "Lumen kept losing the stream from your server. Check your internet connection, then press Try again to continue where you were." }.into(),
                 engines: Vec::new(),
                 details: format!("{}: {reason}", step.engine.name()),
             });
             self.reconnects = 0;
             self.announced = false;
+            self.live_stream = None;
             return;
         }
         log::warn!("reconnecting: {reason}");
         self.say("Reconnecting…");
         self.stop_conversion();
+        // What broke off is no use any more; tune in again.
+        self.live_stream = None;
         self.remaining.insert(0, step);
         self.open_next();
     }
@@ -590,6 +635,11 @@ impl Session {
     pub fn set_paused(&mut self, paused: bool) {
         self.jumped = Instant::now();
         self.paused = paused;
+        if paused {
+            self.paused_at.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.paused_at.take() {
+            self.behind += since.elapsed();
+        }
         // While it still opens this waits for the first picture (see on_started), or that would never come.
         if let Stage::Running(run) = &self.stage
             && run.started.is_some()
@@ -599,7 +649,22 @@ impl Session {
         }
     }
 
+    /// How far behind the broadcast we are, after a pause.
+    pub fn behind(&self) -> Duration {
+        self.behind + self.paused_at.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// Back to what is being broadcast now.
+    pub fn go_live(&mut self) {
+        self.paused = false;
+        self.paused_at = None;
+        self.reopen();
+    }
+
     pub fn seek(&mut self, ms: i64) {
+        if self.live {
+            return;
+        }
         let end = if self.length_ms > 0 { self.length_ms - 1000 } else { i64::MAX };
         let target = ms.clamp(0, end.max(0));
         self.position_ms = target;
@@ -736,7 +801,7 @@ impl Session {
             source.bitrate.filter(|b| *b > 0).map(|b| format!("{:.0} Mbit/s", (b as f64 / 1e6).max(1.0))),
         ];
         let sound = source.streams("Audio").find(|s| Some(s.index) == self.audio()).map(|s| s.format());
-        let way = if run.opened.plan.converted { "Converted by the server" } else { "Original file" };
+        let way = if run.opened.plan.converted { "Converted by the server" } else if self.live { "Straight from the channel" } else { "Original file" };
         let way = [sound, Some(way.to_owned()), Some(run.opened.step.engine.name().to_owned())];
         let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("    ");
         [join(picture), join(way)]
@@ -804,6 +869,7 @@ fn work(
     engines: &Engines,
     settings: &Settings,
     wake: &Arc<dyn Fn() + Send + Sync>,
+    (reporter, live_stream): (&Arc<Reporter>, &mut Option<Arc<LiveStream>>),
     request: PlanRequest,
     open: OpenRequest,
     picks: Picks,
@@ -820,9 +886,21 @@ fn work(
                 continue;
             }
         };
-        let mut request = PlanRequest { convert: step.convert, ..request.clone() };
+        if request.live && live_stream.is_none() {
+            reporter.wait_until_closed();
+        }
+        let mut request = PlanRequest { convert: step.convert, live_stream: live_stream.as_ref().map(|s| s.id.clone()), ..request.clone() };
         let mut plan = match client.plan(&request) {
-            Ok(plan) => plan,
+            Ok(plan) => {
+                if let (true, None, Some(id)) = (request.live, &live_stream, &plan.source.live_stream_id) {
+                    *live_stream = Some(Arc::new(LiveStream::new(id.clone(), reporter.clone())));
+                }
+                // A conversion that fails once fails again, and every try takes a while.
+                if request.live && plan.converted {
+                    remaining.clear();
+                }
+                plan
+            }
             // The conversion was a last resort; the story is what happened before it.
             Err(PlanError::NoStream { .. }) if step.convert && !history.is_empty() => {
                 remaining.clear();
@@ -838,7 +916,7 @@ fn work(
         let (mut audio, mut subtitle) = choose_tracks(&plan.source, settings);
         audio = picks.audio.or(audio);
         subtitle = picks.subtitle.unwrap_or(subtitle);
-        if plan.converted {
+        if plan.converted && !request.live {
             // The server draws subtitles into the picture: players lose track of the time when they load them next to a conversion.
             if subtitle.is_some() || (audio.is_some() && audio != plan.source.default_audio_stream_index) {
                 request = PlanRequest { audio, burn_subtitle: subtitle, source_id: Some(plan.source_id.clone()), convert: true, ..request };

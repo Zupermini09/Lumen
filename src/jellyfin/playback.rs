@@ -1,6 +1,7 @@
 //! Asking the server how to play something, and telling it how playback goes.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -26,6 +27,10 @@ pub struct PlanRequest {
     pub audio: Option<i32>,
     /// A picture subtitle to draw into a converted video.
     pub burn_subtitle: Option<i32>,
+    /// A television channel, which the server has to tune in to first.
+    pub live: bool,
+    /// The channel is open already; this is what the server calls it.
+    pub live_stream: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -69,7 +74,9 @@ impl Client {
         // Dolby Vision without an HDR10 base layer (profile 5) turns green and purple in any ordinary player.
         let bare_dolby = plan.source.video().is_some_and(|v| v.video_range_type.as_deref() == Some("DOVI"));
         if bare_dolby && !plan.converted && plan.source.supports_transcoding != Some(false) {
-            return Ok(self.plan_once(&PlanRequest { convert: true, ..request.clone() }).unwrap_or(plan));
+            // A channel that is open stays open; asking for it anew would occupy a second tuner.
+            let live_stream = request.live_stream.clone().or_else(|| plan.source.live_stream_id.clone());
+            return Ok(self.plan_once(&PlanRequest { convert: true, live_stream, ..request.clone() }).unwrap_or(plan));
         }
         Ok(plan)
     }
@@ -85,8 +92,16 @@ impl Client {
             "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some()),
         });
         // The server ignores the stream numbers unless it is told which version of the film they belong to.
-        body["MediaSourceId"] = json!(request.source_id.as_ref().unwrap_or(&request.item_id));
-        if let Some(audio) = request.audio {
+        // A channel has no versions, and naming one gets an empty answer.
+        if request.live {
+            body["AutoOpenLiveStream"] = json!(true);
+            if let Some(open) = &request.live_stream {
+                body["LiveStreamId"] = json!(open);
+            }
+        } else {
+            body["MediaSourceId"] = json!(request.source_id.as_ref().unwrap_or(&request.item_id));
+        }
+        if let Some(audio) = request.audio.filter(|_| !request.live) {
             body["AudioStreamIndex"] = json!(audio);
         }
         if let Some(subtitle) = request.burn_subtitle {
@@ -96,10 +111,12 @@ impl Client {
             body["SubtitleStreamIndex"] = json!(-1);
         }
 
-        let info: PlaybackInfo = self.post(&format!("Items/{}/PlaybackInfo?userId={}", request.item_id, self.user_id), &body)?;
-        let Some(source) = info.media_sources.into_iter().next() else {
+        let path = format!("Items/{}/PlaybackInfo?userId={}", request.item_id, self.user_id);
+        let info: PlaybackInfo = if request.live { self.tune_in(&path, &body)? } else { self.post(&path, &body)? };
+        let Some(mut source) = info.media_sources.into_iter().next() else {
             return Err(PlanError::NoStream { conversion_allowed: true });
         };
+        source.number_streams();
         let source_id = source.id.clone().unwrap_or_else(|| request.item_id.clone());
         let converted = source.transcoding_url.is_some();
         let url = match &source.transcoding_url {
@@ -107,9 +124,10 @@ impl Client {
             Some(url) => format!("{}/{}", self.address, url.trim_start_matches('/')),
             None if source.supports_direct_play.unwrap_or(true) || source.supports_direct_stream.unwrap_or(false) => {
                 let kind = if request.audio_only { "Audio" } else { "Videos" };
+                let live = source.live_stream_id.as_ref().map(|id| format!("&liveStreamId={}", encode(id))).unwrap_or_default();
                 // Players cannot send our sign-in header, so the token goes in the address (and is kept out of logs).
                 format!(
-                    "{}/{kind}/{}/stream?static=true&mediaSourceId={}&deviceId={}&ApiKey={}",
+                    "{}/{kind}/{}/stream?static=true&mediaSourceId={}{live}&deviceId={}&ApiKey={}",
                     self.address,
                     request.item_id,
                     encode(&source_id),
@@ -117,10 +135,45 @@ impl Client {
                     encode(&self.token)
                 )
             }
-            None => return Err(PlanError::NoStream { conversion_allowed: source.supports_transcoding.unwrap_or(true) }),
+            None => {
+                // Nobody will watch it, so the tuner is free again.
+                if let (None, Some(id)) = (&request.live_stream, &source.live_stream_id) {
+                    let _ = self.close_live_stream(id);
+                }
+                return Err(PlanError::NoStream { conversion_allowed: source.supports_transcoding.unwrap_or(true) });
+            }
         };
         let hint = source.video().map(|v| video_hint(v, converted)).unwrap_or_default();
         Ok(Plan { url, converted, source, source_id, session_id: info.play_session_id, hint })
+    }
+
+    /// Asks the server to open a channel. A dead one can take it five minutes to give up on, which is too long to look
+    /// at; but the server only lets go of the channel when told to, so somebody has to stay for the answer.
+    fn tune_in(&self, path: &str, body: &Value) -> Result<PlaybackInfo> {
+        const PATIENCE: Duration = Duration::from_secs(75);
+        let (answer, answered) = channel();
+        let (client, path, body) = (self.clone(), path.to_owned(), body.clone());
+        let reopened = body.get("LiveStreamId").is_some();
+        let given_up = Arc::new(Mutex::new(false));
+        let too_late = given_up.clone();
+        std::thread::spawn(move || {
+            let info: Result<PlaybackInfo> = client.post_patiently(&path, &body);
+            // Held while sending, so an answer is either received or known to be late.
+            let too_late = too_late.lock().unwrap_or_else(|e| e.into_inner());
+            if !*too_late {
+                let _ = answer.send(info);
+            } else if let (false, Ok(info)) = (reopened, info) {
+                for id in info.media_sources.iter().filter_map(|s| s.live_stream_id.as_ref()) {
+                    let _ = client.close_live_stream(id);
+                }
+            }
+        });
+        if let Ok(info) = answered.recv_timeout(PATIENCE) {
+            return info;
+        }
+        let mut given_up = given_up.lock().unwrap_or_else(|e| e.into_inner());
+        *given_up = true;
+        answered.try_recv().unwrap_or_else(|_| Err(ApiError::Timeout(self.host().to_owned())))
     }
 
     /// A subtitle as a file of its own.
@@ -205,18 +258,57 @@ pub struct Report {
     pub converted: bool,
 }
 
+enum Message {
+    Report(Report),
+    CloseLiveStream(String),
+}
+
+/// A channel the server has tuned in to. It is handed back when nobody uses this any more, and only once: the server
+/// counts viewers, and closing twice would take the channel away from somebody else.
+pub struct LiveStream {
+    pub id: String,
+    reporter: Arc<Reporter>,
+}
+
+impl LiveStream {
+    pub fn new(id: String, reporter: Arc<Reporter>) -> Self {
+        Self { id, reporter }
+    }
+}
+
+impl Drop for LiveStream {
+    fn drop(&mut self) {
+        self.reporter.closing.fetch_add(1, Ordering::SeqCst);
+        self.reporter.post(Message::CloseLiveStream(std::mem::take(&mut self.id)));
+    }
+}
+
 /// Sends progress in the background, one report after the other so they cannot overtake each other.
 pub struct Reporter {
-    queue: Mutex<Option<Sender<Report>>>,
+    queue: Mutex<Option<Sender<Message>>>,
     worker: JoinHandle<()>,
+    /// Channels that are still being handed back.
+    closing: Arc<AtomicUsize>,
 }
 
 impl Reporter {
     /// `stopped` is called once the server knows about the end of a playback.
     pub fn new(client: Client, stopped: impl Fn() + Send + 'static) -> Self {
-        let (queue, reports) = channel::<Report>();
+        let (queue, messages) = channel::<Message>();
+        let closing = Arc::new(AtomicUsize::new(0));
+        let left = closing.clone();
         let worker = std::thread::spawn(move || {
-            for report in reports {
+            for message in messages {
+                let report = match message {
+                    Message::Report(report) => report,
+                    Message::CloseLiveStream(id) => {
+                        if let Err(e) = client.close_live_stream(&id) {
+                            log::warn!("channel not closed: {e:?}");
+                        }
+                        left.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    }
+                };
                 if let Err(e) = client.report(&report) {
                     log::warn!("progress not saved: {e:?}");
                 }
@@ -225,12 +317,24 @@ impl Reporter {
                 }
             }
         });
-        Self { queue: Mutex::new(Some(queue)), worker }
+        Self { queue: Mutex::new(Some(queue)), worker, closing }
     }
 
     pub fn send(&self, report: Report) {
+        self.post(Message::Report(report));
+    }
+
+    fn post(&self, message: Message) {
         if let Some(queue) = &*self.queue.lock().unwrap() {
-            let _ = queue.send(report);
+            let _ = queue.send(message);
+        }
+    }
+
+    /// TV providers often allow one channel at a time, so the last one has to be closed before the next is opened.
+    pub fn wait_until_closed(&self) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while self.closing.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

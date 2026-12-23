@@ -1,5 +1,6 @@
 //! Talks to a Jellyfin server.
 
+pub mod live;
 pub mod models;
 pub mod nearby;
 pub mod playback;
@@ -180,6 +181,14 @@ impl Client {
 
     fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
         let request = self.agent.post(format!("{}/{path}", self.address)).header("Authorization", self.authorization());
+        let mut response = request.send_json(body).map_err(|e| describe(e, self.host()))?;
+        response.body_mut().read_json().map_err(|e| describe(e, self.host()))
+    }
+
+    /// For what takes the server a while, such as tuning in to a channel.
+    fn post_patiently<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        let request = self.agent.post(format!("{}/{path}", self.address)).header("Authorization", self.authorization());
+        let request = request.config().timeout_global(Some(Duration::from_secs(400))).build();
         let mut response = request.send_json(body).map_err(|e| describe(e, self.host()))?;
         response.body_mut().read_json().map_err(|e| describe(e, self.host()))
     }

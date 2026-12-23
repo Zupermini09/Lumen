@@ -47,6 +47,8 @@ pub struct Settings {
     pub library_sort: Sort,
     /// Libraries as lines of text instead of posters.
     pub library_lines: bool,
+    /// The latest first.
+    pub recent_channels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -81,6 +83,7 @@ impl Default for Settings {
             volume: 100,
             library_sort: Sort::Name,
             library_lines: false,
+            recent_channels: Vec::new(),
         }
     }
 }
@@ -108,12 +111,29 @@ pub fn log_file() -> PathBuf {
 impl Settings {
     pub fn load() -> Self {
         let path = config_dir().join("settings.json");
-        let mut settings: Self = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let mut settings: Self = fs::read(&path).map(|bytes| Self::parse(&bytes)).unwrap_or_default();
         if settings.device_id.is_empty() {
             settings.device_id = new_id();
             settings.save();
         }
         settings
+    }
+
+    /// A value this version does not know costs only that setting, not the sign-in and all the others.
+    fn parse(bytes: &[u8]) -> Self {
+        if let Ok(settings) = serde_json::from_slice(bytes) {
+            return settings;
+        }
+        let Ok(serde_json::Value::Object(stored)) = serde_json::from_slice(bytes) else { return Self::default() };
+        let mut good = serde_json::Map::new();
+        for (name, value) in stored {
+            good.insert(name.clone(), value);
+            if serde_json::from_value::<Self>(good.clone().into()).is_err() {
+                log::warn!("the setting {name} is not understood and starts over");
+                good.remove(&name);
+            }
+        }
+        serde_json::from_value(good.into()).unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -210,6 +230,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"volume":40,"something_new":true}"#).unwrap();
         assert_eq!(s.volume, 40);
         assert!(s.hardware_decoding);
+        let s = Settings::parse(br#"{"engine":"Unheard of","volume":40,"device_id":"kept"}"#);
+        assert_eq!((s.volume, s.device_id.as_str(), s.engine), (40, "kept", EngineChoice::Automatic));
+        assert_eq!(Settings::parse(b"{ not json").volume, Settings::default().volume);
         assert_ne!(new_id(), new_id());
     }
 }

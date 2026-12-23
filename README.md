@@ -11,6 +11,8 @@ in the middle of a 4K film.
 - **Original quality** by default, with HDR10, HLG and Dolby Vision (with an HDR10 base) adapted to your screen.
 - **Made for the couch and the desk:** resume, next episode, skip intro and credits, chapters, previews on the time
   line, subtitles in your language, your own list, libraries as posters or as a list.
+- **Live TV:** what is on now, a guide for the coming days, all your channels, and recordings. Change channels with
+  PgUp and PgDn or by typing the number, pause, and go back to live.
 - **Dark** on every page, in windows from 480 × 400 up.
 - **Sign in** with a password or with Quick Connect.
 
@@ -60,6 +62,10 @@ sudo pacman -U lumen-*-x86_64.pkg.tar.zst
 sudo pacman -S --needed mpv
 ```
 
+To remove Lumen again, use `sudo apt remove lumen`, `sudo dnf remove lumen` or `sudo pacman -Rns lumen`. Your settings
+and sign-in stay in `~/.config/Lumen`, pictures in `~/.cache/Lumen` and the log in `~/.local/share/Lumen`; delete those
+folders to remove everything.
+
 Fedora leaves some codecs out of its own packages. If a film ends up being converted by your server, get the full
 `vlc-plugins-freeworld` and `ffmpeg` from [RPM Fusion](https://rpmfusion.org/Configuration).
 
@@ -83,7 +89,10 @@ Fedora leaves some codecs out of its own packages. If a film ends up being conve
 | T, A | Sound and subtitles |
 | Q | Quality and speed |
 | X | Chapters |
-| E | Episodes |
+| E | Episodes, TV channels |
+| PgUp, PgDn | TV: channel up, down |
+| 0 to 9 | TV: channel by number |
+| P | TV: the channel before |
 | ?, F1 | These keys |
 | Esc | Close menu, then video |
 | Backspace | Close the video |

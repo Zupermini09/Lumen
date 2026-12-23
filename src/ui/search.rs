@@ -15,6 +15,7 @@ struct Found {
     titles: Vec<Item>,
     episodes: Vec<Item>,
     people: Vec<Item>,
+    programs: Vec<Item>,
 }
 
 pub struct Search {
@@ -34,8 +35,9 @@ impl Search {
     fn ask(&mut self, cx: &mut Cx) {
         self.asked = self.text.trim().to_owned();
         let term = self.asked.clone();
+        let tv = cx.has_tv();
         cx.reload(&mut self.found, move |c| {
-            Ok(Found { titles: c.search(&term, "Movie,Series,BoxSet,MusicAlbum,Video,MusicVideo", 60)?, episodes: c.search(&term, "Episode", 20)?, people: c.search_people(&term).unwrap_or_default() })
+            Ok(Found { titles: c.search(&term, "Movie,Series,BoxSet,MusicAlbum,Video,MusicVideo", 60)?, episodes: c.search(&term, "Episode", 20)?, people: c.search_people(&term).unwrap_or_default(), programs: if tv { c.search_programs(&term).unwrap_or_default() } else { Vec::new() } })
         });
     }
 
@@ -87,7 +89,7 @@ impl Page for Search {
             let font = Weight::Medium.font(18.0);
             let inner = Rect::from_min_max(pos2(line.left() + 52.0, line.top()), pos2(line.right() - 54.0, line.bottom()));
             let edit = egui::TextEdit::singleline(&mut self.text)
-                .hint_text(egui::RichText::new("Movies, shows, episodes and people").font(font.clone()).color(white(0.5)))
+                .hint_text(egui::RichText::new("Movies, shows, people and channels").font(font.clone()).color(white(0.5)))
                 .font(font)
                 .margin(egui::Margin::ZERO)
                 .align(Align2::LEFT_CENTER)
@@ -129,11 +131,19 @@ impl Page for Search {
                 return;
             }
             let loading = self.found.loading();
+            let wanted = self.asked.to_lowercase();
+            let channels: Vec<Item> = cx.channels().map(|c| c.iter().filter(|c| super::live::matches(c, &wanted)).take(12).cloned().collect()).unwrap_or_default();
             match self.found.get() {
-                Some(found) if found.titles.is_empty() && found.episodes.is_empty() && found.people.is_empty() && !loading => {
+                Some(found) if found.titles.is_empty() && found.episodes.is_empty() && found.people.is_empty() && found.programs.is_empty() && channels.is_empty() && !loading => {
                     message(ui, "Nothing found", &format!("Your server has nothing called \"{}\".", self.asked), None);
                 }
                 Some(found) => {
+                    if !channels.is_empty() {
+                        section_title(ui, "Channels");
+                        ui.add_space(12.0);
+                        super::live::channel_tiles(ui, cx, &channels, |_| None);
+                        ui.add_space(16.0);
+                    }
                     if !found.titles.is_empty() {
                         section_title(ui, "Movies and shows");
                         ui.add_space(12.0);
@@ -142,6 +152,7 @@ impl Page for Search {
                     let people: Vec<_> = found.people.iter().map(|p| (p.id.as_str(), p.name.as_str(), String::new(), p.poster())).collect();
                     faces(ui, cx, "People", &people);
                     row(ui, cx, "Episodes", Some(&found.episodes), CardShape::Wide, false);
+                    super::live::program_row(ui, cx, "On TV", &found.programs);
                 }
                 None => spinner(ui, ui.max_rect().center_top() + vec2(0.0, 260.0), 20.0),
             }

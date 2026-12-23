@@ -552,7 +552,7 @@ fn entry(ui: &mut Ui, text: &mut String, hint: &str, reveal: Option<&mut bool>, 
     // After the field, so that Tab gets to the field first.
     if let Some(reveal) = reveal.filter(|_| filled) {
         let (glyph, name) = if *reveal { (icon::EYE_SLASH, "Hide password") } else { (icon::EYE, "Show password") };
-        if at(ui, eye, |ui| icon_button(ui, glyph, 28.0, name, false, false)).clicked() {
+        if at(ui, eye, |ui| icon_button(ui, glyph, eye.width(), name, false, false)).clicked() {
             *reveal = !*reveal;
             response.request_focus();
         }
