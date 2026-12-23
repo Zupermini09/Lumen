@@ -637,34 +637,3 @@ pub fn run() -> eframe::Result {
 pub fn soon(ui: &Ui, ms: u64) {
     ui.ctx().request_repaint_after(Duration::from_millis(ms));
 }
-
-/// A picture that is part of the app, scaled once to exactly the size it is shown at.
-pub fn art(ui: &Ui, name: &'static str, bytes: &'static [u8], corner: egui::Pos2, size: Vec2) {
-    let pixels = size * ui.ctx().pixels_per_point();
-    let (w, h) = ((pixels.x.round() as u32).max(1), (pixels.y.round() as u32).max(1));
-    let id = egui::Id::unique(("art", name, w));
-    let known: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(id));
-    let texture = known.or_else(|| {
-        let full = image::load_from_memory(bytes).ok()?.into_rgba8();
-        let fitted = image::imageops::resize(&full, w, h, image::imageops::FilterType::Lanczos3);
-        let picture = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &fitted);
-        let texture = ui.ctx().load_texture(name, picture, egui::TextureOptions::LINEAR);
-        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
-        Some(texture)
-    });
-    if let Some(texture) = texture {
-        ui.painter().image(texture.id(), Rect::from_min_size(corner, size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-}
-
-const WORDMARK: Vec2 = vec2(66.0, 20.0);
-
-pub fn wordmark_width() -> f32 {
-    WORDMARK.x
-}
-
-/// The name of the app, drawn for it.
-pub fn wordmark(ui: &Ui, left_center: egui::Pos2) {
-    // The letters without ascender carry the line, so they sit in the middle and not the whole word.
-    art(ui, "wordmark", include_bytes!("../../assets/icon/wordmark.png"), left_center - vec2(1.2, WORDMARK.y / 2.0 + 1.0), WORDMARK);
-}

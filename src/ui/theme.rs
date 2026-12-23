@@ -123,6 +123,7 @@ pub fn install(ctx: &Context) {
         v.popup_shadow = egui::Shadow::NONE;
         v.extreme_bg_color = SURFACE;
         v.override_text_color = Some(TEXT);
+        v.weak_text_color = Some(FAINT);
         v.selection.bg_fill = white(0.24);
         v.selection.stroke = Stroke::new(1.0, TEXT);
         v.hyperlink_color = TEXT;
@@ -167,13 +168,6 @@ pub fn headline(ui: &Ui, text: &str, color: Color32, width: f32, height: f32) ->
         }
     }
     layout(ui, text, Weight::Bold, 34.0, color, width, 3)
-}
-
-/// Like `layout`, with every line centred. Paint it at the middle of the column.
-pub fn layout_centered(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    let mut job = (*layout(ui, text, weight, size, color, width, rows).job).clone();
-    job.halign = egui::Align::Center;
-    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// Adds text to the page as a normal widget.
