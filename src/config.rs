@@ -45,6 +45,8 @@ pub struct Settings {
     pub skip_seconds: u32,
     pub volume: u32,
     pub library_sort: Sort,
+    /// Libraries as lines of text instead of posters.
+    pub library_lines: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,7 @@ impl Default for Settings {
             skip_seconds: 10,
             volume: 100,
             library_sort: Sort::Name,
+            library_lines: false,
         }
     }
 }

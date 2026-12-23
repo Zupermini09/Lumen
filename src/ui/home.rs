@@ -1,128 +1,193 @@
-//! The first page: something to watch tonight, and everything that was started.
+//! The first page: what was started, what is new, and what fits in the evening.
 
-use std::time::Instant;
+use std::collections::HashSet;
 
-use eframe::egui::{Align2, Rect, Sense, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
+use super::library::*;
 use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
 use crate::jellyfin::Item;
 
 pub struct Home {
-    featured: Loader<Vec<Item>>,
     resume: Loader<Vec<Item>>,
     next: Loader<Vec<Item>>,
     latest: Vec<(Item, Loader<Vec<Item>>)>,
-    shown: usize,
-    before: Option<usize>,
-    since: Instant,
+    unseen: Loader<Vec<Item>>,
+    /// Whose picture is up while the pointer is on its name.
+    pointed: Option<String>,
+}
+
+/// When something that long would be over, by the clock on the wall.
+pub fn ends(ms: i64) -> String {
+    let end = chrono::Local::now() + chrono::Duration::milliseconds(ms);
+    format!("Ends at {}", end.format("%H:%M"))
+}
+
+/// What is left of something started, or that it is the next one of its show.
+fn remaining(item: &Item) -> String {
+    match item.progress() {
+        Some(_) if item.runtime_ms() > 0 => format!("{} left", duration(item.runtime_ms() - item.resume_ms())),
+        _ => runtime(item),
+    }
 }
 
 impl Home {
     pub fn new(cx: &mut Cx) -> Self {
-        Self {
-            featured: cx.load(|c| c.featured()),
-            resume: cx.load(|c| c.continue_watching()),
-            next: cx.load(|c| c.next_up()),
-            latest: Vec::new(),
-            shown: 0,
-            before: None,
-            since: Instant::now(),
-        }
+        Self { resume: cx.load(|c| c.continue_watching()), next: cx.load(|c| c.next_up()), latest: Vec::new(), unseen: cx.load(|c| c.unseen_films()), pointed: None }
     }
 
-    fn turn_to(&mut self, index: usize) {
-        if index != self.shown {
-            self.before = Some(self.shown);
-            self.shown = index;
-        }
-        self.since = Instant::now();
+    /// Everything that is under way, the last one first: half-watched things, then the next episodes of shows.
+    fn started(&mut self) -> Vec<Item> {
+        let mut list: Vec<Item> = self.resume.get().map(|r| r.clone()).unwrap_or_default();
+        let shows: HashSet<String> = list.iter().filter_map(|i| i.series_id.clone()).collect();
+        let next = self.next.get().map(|n| n.clone()).unwrap_or_default();
+        list.extend(next.into_iter().filter(|e| e.series_id.as_ref().is_none_or(|s| !shows.contains(s))));
+        list
     }
 
-    fn hero(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let height = (ui.ctx().content_rect().height() * 0.64).clamp(430.0, 760.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        // First what the viewer is in the middle of, then things they have not seen.
-        let mut items: Vec<Item> = self.resume.get().and_then(|r| r.first().cloned()).into_iter().collect();
-        items.extend(self.featured.get().map(|i| i.clone()).unwrap_or_default());
-        items.truncate(6);
-        if self.resume.loading() && self.resume.get().is_none() {
-            items.clear();
+    /// The last thing that was started, large, with the others by name next to it. Returns those that found no place.
+    fn top(&mut self, ui: &mut Ui, cx: &mut Cx, mut started: Vec<Item>) -> Vec<Item> {
+        // Nothing under way: the newest film or show there is.
+        let fresh = started.is_empty();
+        if fresh {
+            started.extend(self.latest.iter_mut().find_map(|(_, l)| l.get().and_then(|l| l.first().cloned())));
         }
-        let Some(item) = items.get(self.shown.min(items.len().saturating_sub(1))) else {
-            if self.featured.loading() || self.resume.loading() {
-                spinner(ui, rect.center(), 20.0);
+        let page = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 10.0));
+        let place = opening(page, ui.ctx().content_rect().height());
+        let mut words = place.words;
+        let next_to = words.right() <= place.picture.left();
+        if next_to {
+            words.max.y = place.picture.bottom();
+        }
+        ui.painter().rect_filled(place.picture, 0.0, SURFACE);
+        let Some(lead) = started.first().cloned() else {
+            if self.resume.loading() || self.latest.iter().any(|(_, l)| l.loading()) || cx.libraries.is_empty() {
+                waiting(ui, Rect::from_min_size(words.min, vec2(120.0, 4.0)), SURFACE_HIGH, TEXT);
+                ui.add_space(place.picture.bottom() - page.top());
             }
-            return;
+            return Vec::new();
         };
-        let age = self.since.elapsed().as_secs_f32();
-        let fade = if self.before.is_some() { (age / 0.9).min(1.0) } else { 1.0 };
-        if let Some(previous) = self.before.and_then(|i| items.get(i)) {
-            backdrop(ui, cx, rect, previous.backdrop().as_ref(), 1.0);
-        }
-        backdrop(ui, cx, rect, item.backdrop().as_ref(), fade);
-        backdrop_shade(ui, rect);
-        if fade < 1.0 {
-            ui.ctx().request_repaint();
+        let up = self.pointed.as_ref().and_then(|id| started.iter().find(|i| i.id == *id)).unwrap_or(&lead);
+        backdrop(ui, cx, place.picture, up.backdrop().or_else(|| up.wide()).or_else(|| up.poster()).as_ref(), 1.0);
+        let on_picture = ui.interact(place.picture, ui.scope_id().with("picture"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+        on_picture.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Details of {}", lead.headline())));
+        if on_picture.clicked() {
+            cx.actions.push(Action::Open(lead.clone()));
         }
 
-        let side = margin(rect.width());
-        let left = rect.left() + side;
-        let width = (rect.width() * 0.42).clamp(340.0, 620.0);
-        let overview = layout(ui, item.overview.as_deref().unwrap_or(""), Weight::Regular, 15.5, white(0.86), width, 3);
-        let mut y = rect.bottom() - 76.0 - 44.0;
-        let resume = item.progress().is_some();
-        if resume {
-            y -= 24.0;
-            progress_line(ui, item, pos2(left, y + 58.0));
-        }
-        at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 44.0)), |ui| {
-            let verb = match (resume, item.episode_code()) {
-                (true, Some(code)) => format!("Resume {code}"),
-                (true, None) => "Resume".into(),
-                _ => "Play".to_owned(),
-            };
+        const LINE: f32 = 36.0;
+        let rest = &started[1..];
+        let mut pointed = None;
+        let mut taken = 0;
+        let bottom = beside(ui, &place, &lead.id, |ui| {
+            let top = ui.cursor().top();
+            let many = rest.len().min(4) as f32;
+            let room = if next_to { words.height() - 170.0 - if rest.is_empty() { 0.0 } else { 58.0 + many * LINE } } else { 120.0 };
+            let name = headline(ui, lead.headline(), TEXT, words.width(), room.max(80.0));
+            let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lead.headline()));
+            ui.painter().galley(rect.min, name, TEXT);
+            ui.add_space(10.0);
+            if let Some(code) = lead.episode_code() {
+                label(ui, &facts([code, lead.name.clone()]), Weight::Semibold, 19.0, TEXT, 1);
+                ui.add_space(4.0);
+            }
+            let left = if lead.runtime_ms() > 0 { ends(lead.runtime_ms() - lead.resume_ms()) } else { String::new() };
+            label(ui, &facts([if fresh { lead.years() } else { String::new() }, remaining(&lead), left]), Weight::Medium, 15.5, DIM, 1);
+            ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if primary_button(ui, icon::PLAY, &verb).clicked() {
-                    cx.actions.push(Action::Play(item.clone(), None));
+                if primary_button(ui, icon::PLAY, if lead.progress().is_some() { "Resume" } else { "Play" }).clicked() {
+                    cx.actions.push(Action::Play(lead.clone(), None));
                 }
                 if quiet_button(ui, "", "Details").clicked() {
-                    cx.actions.push(Action::Open(item.clone()));
+                    cx.actions.push(Action::Open(lead.clone()));
                 }
             });
-        });
-        y -= 22.0 + overview.size().y;
-        ui.painter().galley(pos2(left, y), overview, TEXT);
-        y -= 32.0;
-        at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 22.0)), |ui| meta_line(ui, item, white(0.86)));
-        y -= 18.0;
-        if item.is("Episode") {
-            let name = layout(ui, &item.subtitle(), Weight::Semibold, 18.0, TEXT, width, 1);
-            y -= name.size().y;
-            ui.painter().galley(pos2(left, y), name, TEXT);
-            y -= 10.0;
-        }
-        title_art(ui, cx, item, item.headline(), pos2(left, y), vec2(width * 0.85, (height * 0.24).min(170.0).min(y - rect.top() - NAV_HEIGHT - 6.0).max(20.0)), 54.0);
-
-        // Which of the suggestions this is.
-        if items.len() > 1 {
-            let mut chosen = None;
-            for i in 0..items.len() {
-                let center = pos2(rect.right() - side - (items.len() - 1 - i) as f32 * 18.0 - 6.0, rect.bottom() - 98.0);
-                let dot = ui.interact(Rect::from_center_size(center, Vec2::splat(18.0)), ui.scope_id().with(("dot", i)), Sense::click());
-                let on = i == self.shown;
-                ui.painter().circle_filled(center, 3.0, white(if on { 1.0 } else if dot.hovered() { 0.7 } else { 0.32 }));
-                if dot.clicked() {
-                    chosen = Some(i);
+            if rest.is_empty() {
+                return;
+            }
+            ui.add_space(26.0);
+            label(ui, "Also started", Weight::Medium, 15.5, DIM, 1);
+            ui.add_space(4.0);
+            // As many as there is room for next to the picture.
+            taken = if next_to { ((words.height() - (ui.cursor().top() - top) + 2.0) / LINE).floor().max(1.0) as usize } else { 4 }.min(rest.len());
+            for item in &rest[..taken] {
+                let (rect, response) = ui.push_id(&item.id, |ui| ui.allocate_exact_size(vec2(words.width(), LINE), Sense::click())).inner;
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Resume {} {}", item.headline(), item.subtitle())));
+                let ground = Rect::from_min_max(rect.min - vec2(10.0, 0.0), rect.max);
+                let (color, dim) = menu_ground(ui, &response, ground);
+                if response.hovered() || response.has_focus() {
+                    pointed = Some(item.id.clone());
                 }
+                let end = facts([item.episode_code().unwrap_or_default(), remaining(item)]);
+                let end = layout(ui, &end, Weight::Regular, 14.5, dim, 200.0, 1);
+                let name = layout(ui, item.headline(), Weight::Semibold, 18.0, color, rect.width() - end.size().x - 26.0, 1);
+                ui.painter().galley(pos2(rect.left(), rect.center().y - name.size().y / 2.0), name, color);
+                ui.painter().galley(pos2(rect.right() - 10.0 - end.size().x, rect.center().y - end.size().y / 2.0), end, dim);
+                if response.clicked() {
+                    cx.actions.push(Action::Play(item.clone(), None));
+                }
+                response.on_hover_cursor(CursorIcon::PointingHand).context_menu(|ui| item_menu(ui, cx, item));
             }
-            if let Some(i) = chosen {
-                self.turn_to(i);
-            }
+        });
+        if self.pointed != pointed {
+            self.pointed = pointed;
+            ui.ctx().request_repaint();
         }
+        ui.add_space(bottom - page.top());
+        rest[taken..].to_vec()
+    }
+
+    /// Films nobody here has seen, by how long they take.
+    fn by_length(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let Some(films) = self.unseen.get() else { return };
+        const MINUTE: i64 = 60_000;
+        let groups = [("Under an hour and a half", 1, 90), ("Up to two hours", 90, 120), ("Longer", 120, i64::MAX / MINUTE)];
+        let mut groups: Vec<(&str, Vec<&Item>)> = groups
+            .iter()
+            .map(|(name, from, to)| (*name, films.iter().filter(|f| f.progress().is_none() && (from * MINUTE..to * MINUTE).contains(&f.runtime_ms())).collect()))
+            .filter(|(_, list): &(_, Vec<_>)| !list.is_empty())
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        for (_, list) in &mut groups {
+            list.truncate(5);
+            list.sort_by_key(|f| f.runtime_ms());
+        }
+        inside(ui, |ui| label(ui, "Not watched yet, by length", Weight::Semibold, 26.0, TEXT, 1));
+        ui.add_space(8.0);
+        let page = ui.available_width();
+        let side = margin(page);
+        // Next to each other where there is room, otherwise below each other.
+        let columns = if page >= 1000.0 { groups.len() } else { 1 };
+        let width = ((page - side * 2.0 - 28.0 * (columns - 1) as f32) / columns as f32).min(620.0);
+        let start = ui.cursor().left() + side;
+        let mut tallest: f32 = 0.0;
+        for (i, (name, list)) in groups.iter().enumerate() {
+            let left = start + if columns > 1 { i as f32 * (width + 28.0) } else { 0.0 };
+            let (height, ()) = column(ui, left, width, |ui| {
+                label(ui, name, Weight::Medium, 15.5, DIM, 1);
+                ui.add_space(8.0);
+                for film in list {
+                    let (rect, _) = ui.allocate_exact_size(vec2(width, 84.0), Sense::hover());
+                    let mut entry = Entry::new(film, vec2(56.0, 84.0));
+                    entry.second = facts([film.years(), film.directed_by()]);
+                    entry.columns = vec![(92.0, runtime(film))];
+                    ui.push_id(&film.id, |ui| entry.show_item(ui, cx, rect, film, false));
+                    ui.add_space(8.0);
+                }
+            });
+            if columns == 1 {
+                ui.add_space(height + 12.0);
+            }
+            tallest = tallest.max(height);
+        }
+        ui.add_space(if columns > 1 { tallest } else { 0.0 } + 28.0);
     }
 }
 
@@ -156,29 +221,33 @@ impl Page for Home {
             }
             return 0.0;
         }
-        let output = eframe::egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let empty = self.featured.get().is_some_and(|f| f.is_empty()) && self.resume.get().is_some_and(|r| r.is_empty());
-            if empty {
-                ui.add_space(NAV_HEIGHT + 24.0);
-            } else {
-                self.hero(ui, cx);
-                // The first row looks out from under the picture.
-                ui.add_space(-44.0);
+        let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let started = self.started();
+            let bare = started.is_empty() && !self.latest.is_empty() && self.latest.iter_mut().all(|(_, l)| l.get().is_some_and(|l| l.is_empty()));
+            if bare {
+                page_title(ui, "Nothing here yet", "");
+                nothing(ui, "The libraries are empty", "What is added on the server shows up here.");
+                return;
             }
-            row(ui, cx, "Continue Watching", self.resume.get().map(|v| v.as_slice()), CardShape::Wide, true);
-            if let Some(items) = self.next.get() {
-                row(ui, cx, "Next Up", Some(items), CardShape::Wide, true);
-            }
-            for (library, latest) in &mut self.latest {
+            let rest = self.top(ui, cx, started);
+            ui.add_space(36.0);
+            shelf(ui, cx, "More that was started", Some(&rest), CardShape::Wide, true);
+            let mut shown = false;
+            for i in 0..self.latest.len() {
+                let (library, latest) = &mut self.latest[i];
+                let shows = library.collection_type.as_deref() == Some("tvshows");
                 let title = format!("New in {}", library.name);
                 let items = latest.get().map(|v| v.as_slice());
-                let shape = items.map_or(CardShape::Poster, |i| if i.first().is_some_and(|i| i.is("Episode")) { CardShape::Poster } else { CardShape::of(i) });
-                row(ui, cx, &title, items, shape, false);
+                let shape = if shows { CardShape::Wide } else { items.map_or(CardShape::Poster, CardShape::of) };
+                shelf(ui, cx, &title, items, shape, false);
+                // Between the first shelf and the next, so that not one row of pictures follows the other.
+                if !shown {
+                    shown = true;
+                    self.by_length(ui, cx);
+                }
             }
-            if empty && self.latest.is_empty() && !cx.libraries.is_empty() {
-                ui.painter().text(ui.max_rect().center(), Align2::CENTER_CENTER, "Nothing here yet", Weight::Medium.font(18.0), DIM);
-            }
-            ui.add_space(30.0);
+            ui.add_space(12.0);
+            follow_focus(ui);
         });
         output.state.clamped_offset().y
     }

@@ -97,6 +97,7 @@ pub struct Item {
     pub end_date: Option<String>,
     pub status: Option<String>,
     pub premiere_date: Option<String>,
+    pub production_locations: Vec<String>,
     pub official_rating: Option<String>,
     pub community_rating: Option<f64>,
     pub critic_rating: Option<f64>,
@@ -156,6 +157,15 @@ impl Item {
     /// Can be handed to the player as it is.
     pub fn playable(&self) -> bool {
         !self.is_folder && matches!(self.media_type.as_deref(), Some("Video" | "Audio"))
+    }
+
+    pub fn directors(&self) -> impl Iterator<Item = &Person> {
+        self.people.iter().filter(|p| p.kind.as_deref() == Some("Director"))
+    }
+
+    /// "Joel Coen and Ethan Coen".
+    pub fn directed_by(&self) -> String {
+        self.directors().take(2).map(|p| p.name.as_str()).collect::<Vec<_>>().join(" and ")
     }
 
     pub fn runtime_ms(&self) -> i64 {
