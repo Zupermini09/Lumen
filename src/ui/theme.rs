@@ -119,6 +119,7 @@ pub fn install(ctx: &Context) {
         v.weak_text_color = Some(FAINT);
         v.selection.bg_fill = white(0.24);
         v.selection.stroke = Stroke::new(1.0, TEXT);
+        v.text_cursor.stroke = Stroke::new(3.0, TEXT);
         v.hyperlink_color = TEXT;
         for widget in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
             widget.corner_radius = CornerRadius::ZERO;

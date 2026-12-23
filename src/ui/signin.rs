@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::theme::*;
@@ -218,7 +218,6 @@ impl SignIn {
         let ui = &mut child;
         ui.set_clip_rect(screen);
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.visuals_mut().text_cursor.stroke = Stroke::new(3.0, TEXT);
         let step = self.step;
         let mut steps = |ui: &mut Ui| match step {
             Step::Server => self.server_step(ui),
@@ -226,18 +225,15 @@ impl SignIn {
             Step::Password => self.password_step(ui),
             Step::Code => self.code_step(ui),
         };
-        const NEEDED: f32 = 340.0;
-        if ui.available_height() < NEEDED {
-            egui::ScrollArea::vertical().id_salt(step as u8).auto_shrink(false).show(ui, |ui| {
-                let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), NEEDED), Sense::hover());
-                at(ui, whole, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    steps(ui);
-                });
+        // Room for the longest step. In a narrow window the button has a line of its own.
+        let needed = if ui.available_width() < 340.0 { 440.0 } else { 340.0 };
+        egui::ScrollArea::vertical().id_salt(step as u8).auto_shrink(false).show(ui, |ui| {
+            let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_height().max(needed)), Sense::hover());
+            at(ui, whole, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                steps(ui);
             });
-        } else {
-            steps(ui);
-        }
+        });
         if self.step == step {
             if !self.drawn {
                 ui.ctx().request_repaint();
@@ -249,11 +245,19 @@ impl SignIn {
 
     /// Something went wrong, right below where it did.
     fn notice(&self, ui: &mut Ui) {
-        let Some(notice) = &self.notice else { return };
+        let shown = Id::unique("notice shown");
+        let Some(notice) = &self.notice else {
+            ui.data_mut(|d| d.remove::<bool>(shown));
+            return;
+        };
         ui.add_space(16.0);
         let words = layout(ui, notice, Weight::Medium, 16.0, TEXT, ui.available_width().min(COLUMN) - 32.0, 6);
         let (rect, response) = ui.allocate_exact_size(words.size() + vec2(32.0, 20.0), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice));
+        // In a small window it can be below the edge.
+        if !ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(shown), true)) {
+            response.scroll_to_me(None);
+        }
         ui.painter().rect_filled(rect, 0.0, BACKGROUND);
         ui.painter().galley(rect.min + vec2(16.0, 10.0), words, TEXT);
     }

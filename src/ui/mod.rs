@@ -481,7 +481,7 @@ impl Main {
         // The way back, in the margin, so that the words never move.
         if self.stack.len() > 1 {
             // Unless the margin is too small for it.
-            left = left.max(bar.left() + 42.0);
+            left = left.max(bar.left() + 39.0);
             let place = Rect::from_center_size(pos2(left - 22.0, bar.center().y + 1.0), Vec2::splat(32.0));
             if at(ui, place, |ui| icon_button(ui, icon::ARROW_LEFT, 32.0, "Back", false, false)).clicked() {
                 self.cx.actions.push(Action::Back);

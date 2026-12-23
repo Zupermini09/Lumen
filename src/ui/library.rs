@@ -248,7 +248,10 @@ impl Entry {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let picture = Rect::from_min_size(rect.min, self.picture);
+        // Where there is little room the words need it more than the picture and the facts at the end.
+        let small = !self.person && self.picture.x > self.picture.y && rect.width() < self.picture.x + 240.0;
+        let size = if small { self.picture * (rect.width() * 0.36 / self.picture.x).min(1.0) } else { self.picture };
+        let picture = Rect::from_min_size(rect.min + vec2(0.0, (rect.height().min(self.picture.y) - size.y) / 2.0), size);
         let words = Rect::from_min_max(pos2(picture.right(), rect.top()), rect.max);
         let pointed = response.hovered() || response.has_focus() || response.context_menu_opened();
         let (color, dim) = (TEXT, DIM);
@@ -274,7 +277,7 @@ impl Entry {
         let left = words.left() + if large { 24.0 } else if self.picture.x > 0.0 { 14.0 } else { 10.0 };
         let mut right = words.right() - 12.0;
         let mut ends = Vec::new();
-        for (i, (width, text)) in self.columns.iter().enumerate() {
+        for (i, (width, text)) in self.columns.iter().filter(|_| !small).enumerate() {
             right -= width;
             let galley = layout(ui, text, Weight::Regular, 15.0, dim, width - 12.0, 1);
             // The last one ends where the line ends.
@@ -337,7 +340,7 @@ pub fn face(ui: &Ui, cx: &Cx, image: Option<&ImageRef>, rect: Rect) {
 pub fn nothing(ui: &mut Ui, title: &str, text: &str) {
     ui.add_space(12.0);
     inside(ui, |ui| {
-        ui.set_max_width(620.0);
+        ui.set_max_width(ui.available_width().min(620.0));
         label(ui, title, Weight::Semibold, 26.0, TEXT, 2);
         ui.add_space(4.0);
         label(ui, text, Weight::Regular, 16.0, DIM, 4);

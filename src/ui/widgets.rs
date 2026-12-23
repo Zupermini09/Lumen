@@ -464,7 +464,8 @@ pub fn trouble(ui: &mut Ui, cx: &mut Cx, error: &ApiError) -> bool {
     if *error == ApiError::SignedOut {
         cx.actions.push(Action::SignedOut);
     }
-    message(ui, "That did not load", &error.to_string(), Some("Try again"))
+    let text = error.to_string();
+    egui::ScrollArea::vertical().id_salt("failed").auto_shrink([false, true]).show(ui, |ui| message(ui, "That did not load", &text, Some("Try again"))).inner
 }
 
 /// Says something on an otherwise empty page, where the title of the page would be.
@@ -485,6 +486,7 @@ pub fn message(ui: &mut Ui, title: &str, text: &str, button: Option<&str>) -> bo
             if let Some(button) = button {
                 ui.add_space(22.0);
                 clicked = primary_button(ui, "", button).clicked();
+                ui.add_space(20.0);
             }
         });
     });
