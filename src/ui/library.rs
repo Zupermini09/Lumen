@@ -269,7 +269,9 @@ impl Entry {
                 corner_mark(ui, picture, icon::CHECK);
             }
         }
-        let left = words.left() + if self.picture.x > 0.0 { 14.0 } else { 10.0 };
+        // Next to a large picture the words grow with it.
+        let large = self.picture.y >= 180.0;
+        let left = words.left() + if large { 24.0 } else if self.picture.x > 0.0 { 14.0 } else { 10.0 };
         let mut right = words.right() - 12.0;
         let mut ends = Vec::new();
         for (i, (width, text)) in self.columns.iter().enumerate() {
@@ -279,8 +281,6 @@ impl Entry {
             ends.push((if i == 0 { words.right() - 12.0 - galley.size().x } else { right }, galley));
         }
         let width = right - left;
-        // Next to a large picture the words grow with it.
-        let large = self.picture.y >= 180.0;
         let (name_size, text_size) = if large { (28.0, 16.5) } else { (18.0, 14.5) };
         let name = layout(ui, &self.name, Weight::Semibold, name_size, color, width.min(620.0), if large || (self.text.is_empty() && self.picture.y > 70.0) { 2 } else { 1 });
         let second = (!self.second.is_empty()).then(|| layout(ui, &self.second, Weight::Regular, 14.5, dim, width, 1));

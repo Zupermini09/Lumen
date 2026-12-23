@@ -12,7 +12,7 @@ pub const BACKGROUND: Color32 = Color32::from_rgb(20, 7, 9);
 /// Menus, panels and places where a picture is still missing.
 pub const SURFACE: Color32 = Color32::from_rgb(36, 14, 17);
 /// One step up, for what lies under the pointer.
-pub const SURFACE_HIGH: Color32 = Color32::from_rgb(70, 29, 34);
+pub const SURFACE_HIGH: Color32 = Color32::from_rgb(62, 26, 30);
 /// White as paper is in low light. Words, and small marks: the main button, whatever is switched on, how far something was
 /// watched. Never a large surface.
 pub const TEXT: Color32 = Color32::from_rgb(242, 231, 222);
@@ -151,19 +151,47 @@ pub fn layout(ui: &Ui, text: &str, weight: Weight, size: f32, color: Color32, wi
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// A title as large as it can be in this width, in at most three lines, and never with a word cut in two.
+/// A title as large as it can be in this width, and never with a word cut in two. Large ones have at most three lines.
 pub fn headline(ui: &Ui, text: &str, color: Color32, width: f32, height: f32) -> Arc<Galley> {
     // Those below 34 are for a small card with a long word on it.
     const SIZES: [f32; 14] = [112.0, 100.0, 88.0, 76.0, 66.0, 56.0, 48.0, 40.0, 34.0, 30.0, 26.0, 22.0, 19.0, 16.0];
-    let longest = text.split_whitespace().map(|word| layout(ui, word, Weight::Bold, 100.0, color, f32::INFINITY, 1).size().x).fold(0.0, f32::max);
-    for size in SIZES.into_iter().filter(|size| longest * size / 100.0 < width) {
-        let galley = layout(ui, text, Weight::Bold, size, color, width, 3);
+    let wide = |text: &str| layout(ui, text, Weight::Bold, 100.0, color, f32::INFINITY, 1).size().x / 100.0;
+    let words: Vec<(&str, f32)> = text.split_whitespace().map(|word| (word, wide(word))).collect();
+    let space = wide("a a") - wide("aa");
+    for size in SIZES {
+        let room = width / size;
+        if words.iter().any(|(_, w)| *w > room) {
+            continue;
+        }
+        let lines = lines(&words, space, room);
+        let galley = layout(ui, &lines.join("\n"), Weight::Bold, size, color, f32::INFINITY, lines.len());
+        let fits = galley.size().y <= height;
         // A little too high is better than too small to be a title.
-        if !galley.elided && (galley.size().y <= height || size <= 34.0) {
+        if if size > 34.0 { fits && lines.len() <= 3 } else { fits || lines.len() <= 3 } {
             return galley;
         }
     }
     layout(ui, text, Weight::Bold, 34.0, color, width, 3)
+}
+
+/// Words with their widths, put on as few lines as they need.
+fn lines(words: &[(&str, f32)], space: f32, room: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = f32::INFINITY;
+    for (word, width) in words {
+        match lines.last_mut() {
+            Some(line) if used + space + width <= room => {
+                line.push(' ');
+                line.push_str(word);
+                used += space + width;
+            }
+            _ => {
+                lines.push((*word).to_owned());
+                used = *width;
+            }
+        }
+    }
+    lines
 }
 
 /// Adds text to the page as a normal widget.
@@ -173,4 +201,18 @@ pub fn label(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32,
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     ui.painter().galley(rect.min, galley, color);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_break_between_words() {
+        let words = [("Home", 4.0), ("Alone", 5.0), ("2", 1.0)];
+        assert_eq!(lines(&words, 1.0, 5.0), ["Home", "Alone", "2"]);
+        assert_eq!(lines(&words, 1.0, 7.0), ["Home", "Alone 2"]);
+        assert_eq!(lines(&words, 1.0, 12.0), ["Home Alone 2"]);
+        assert!(lines(&[], 1.0, 5.0).is_empty());
+    }
 }
