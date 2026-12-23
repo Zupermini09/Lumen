@@ -123,6 +123,7 @@ pub fn install(ctx: &Context) {
         v.popup_shadow = egui::Shadow::NONE;
         v.extreme_bg_color = SURFACE;
         v.override_text_color = Some(TEXT);
+        v.weak_text_color = Some(FAINT);
         v.selection.bg_fill = white(0.24);
         v.selection.stroke = Stroke::new(1.0, TEXT);
         v.hyperlink_color = TEXT;

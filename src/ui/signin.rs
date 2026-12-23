@@ -1,27 +1,20 @@
-//! Finding the server and signing in.
+//! Finding the server and signing in: a lit screen in a dark hall, the same picture as the icon.
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::theme::*;
 use super::widgets::*;
-use super::{
-    NAV_HEIGHT, art, portrait,
-    images::Images,
-    loader::Loader,
-    soon, window_drag,
-};
+use super::{NAV_HEIGHT, images::Images, loader::Loader, portrait, soon, window_drag};
 use crate::config::{self, Settings};
 use crate::jellyfin::nearby::{Nearby, nearby};
 use crate::jellyfin::{self, ApiError, AuthResult, Client, PublicInfo, QuickConnect, User};
 
-const COLUMN: f32 = 320.0;
-const FACE: f32 = 112.0;
-const TILE: Vec2 = vec2(FACE + 32.0, FACE + 62.0);
-/// Fields and lines of the server list.
-const FIELD: f32 = 44.0;
+/// Fields, buttons and messages are at most this wide together.
+const COLUMN: f32 = 600.0;
+const FIELD: f32 = 52.0;
 
 struct Found {
     client: Client,
@@ -47,9 +40,8 @@ enum Step {
 pub struct SignIn {
     pub settings: Settings,
     step: Step,
-    /// When this step came on screen, and how tall it is, once known.
-    since: Instant,
-    height: Option<f32>,
+    /// Whether this step has been on screen yet.
+    drawn: bool,
     address: String,
     name: String,
     /// The person picked from the list. None when they type their name.
@@ -77,8 +69,7 @@ impl SignIn {
         Self {
             settings,
             step: Step::Server,
-            since: Instant::now(),
-            height: None,
+            drawn: false,
             address,
             name: String::new(),
             user: None,
@@ -122,13 +113,12 @@ impl SignIn {
 
     /// Whether to put the cursor in the first field. Not in the frame of the click or key that led here, which would take it away again.
     fn take_focus(&mut self) -> bool {
-        self.height.is_some() && std::mem::take(&mut self.focus)
+        self.drawn && std::mem::take(&mut self.focus)
     }
 
     fn go(&mut self, step: Step) {
         self.step = step;
-        self.since = Instant::now();
-        self.height = None;
+        self.drawn = false;
         self.focus = true;
         self.notice = None;
     }
@@ -195,41 +185,50 @@ impl SignIn {
         self.quick_connect(ui);
 
         let area = ui.max_rect();
-        let bar = Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT));
-        window_drag(ui, bar);
-        let side = margin(area.width());
-        let mac = cfg!(target_os = "macos") && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let corner = pos2(area.left() + if mac { side.max(88.0) } else { side }, bar.center().y);
+        window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT)));
+        // The dark that is left around the screen is an L.
+        let stem = (area.width() * 0.22).clamp(96.0, 360.0);
+        let foot = (area.height() * 0.23).clamp(104.0, 240.0);
+        let screen = Rect::from_min_max(pos2(area.left() + stem, area.top()), pos2(area.right(), area.bottom() - foot));
+        ui.painter().rect_filled(screen, 0.0, TEXT);
+        let edge = (screen.width() * 0.055).clamp(32.0, 72.0);
+        let name = layout(ui, "Lumen", Weight::Bold, foot * 0.62, TEXT, screen.width(), 1);
+        // Set by the feet of the letters, not by the box around them.
+        let below = Rect::from_min_max(pos2(screen.left(), screen.bottom()), area.max);
+        ui.painter().galley(pos2(below.left() - foot * 0.02, below.center().y - name.size().y * 0.5), name, TEXT);
         if self.step != Step::Server {
-            let place = Rect::from_min_size(corner - vec2(10.0, 18.0), Vec2::splat(36.0));
+            if let Some(found) = &self.found {
+                let server = layout(ui, found.name(), Weight::Semibold, 20.0, DIM, screen.width() * 0.5, 1);
+                let corner = area.right_bottom() - vec2(edge, foot * 0.5) - vec2(server.size().x, server.size().y / 2.0);
+                ui.painter().galley(corner, server, DIM);
+            }
+            // Below where the Mac has its buttons.
+            let place = Rect::from_min_size(pos2(screen.left() - 52.0, area.top() + 36.0), Vec2::splat(36.0));
             if at(ui, place, back_button).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                 self.back();
             }
         }
 
-        // Each step fades in, once it is known how tall it is.
-        let shown = if self.height.is_some() { (self.since.elapsed().as_secs_f32() / 0.15).min(1.0) } else { 0.0 };
-        if shown < 1.0 {
-            ui.ctx().request_repaint();
-        }
-        let room = Rect::from_min_max(pos2(area.left() + side, bar.bottom()), area.max - vec2(side, 16.0));
-        let height = self.height.unwrap_or(400.0);
-        // The middle of the form is a little above the middle of the window.
-        let top = (area.top() + area.height() * 0.46 - height / 2.0).min(room.bottom() - height).max(room.top());
-        let rect = Rect::from_min_max(pos2(room.left(), top), room.max);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(screen.shrink2(vec2(edge, edge * 0.8))));
         let ui = &mut child;
-        ui.set_opacity(shown);
+        ui.set_clip_rect(screen);
         ui.spacing_mut().item_spacing.y = 0.0;
+        let visuals = ui.visuals_mut();
+        visuals.weak_text_color = Some(INK_DIM);
+        visuals.text_cursor.stroke = Stroke::new(3.0, INK);
+        visuals.selection.bg_fill = Color32::from_rgb(236, 176, 168);
         let step = self.step;
-        let end = match step {
+        match step {
             Step::Server => self.server_step(ui),
             Step::Users => self.users_step(ui),
             Step::Password => self.password_step(ui),
             Step::Code => self.code_step(ui),
-        };
+        }
         if self.step == step {
-            self.height = Some(end - top);
+            if !self.drawn {
+                ui.ctx().request_repaint();
+            }
+            self.drawn = true;
         }
         None
     }
@@ -238,20 +237,18 @@ impl SignIn {
     fn notice(&self, ui: &mut Ui) {
         let Some(notice) = &self.notice else { return };
         ui.add_space(16.0);
-        centered(ui, notice, Weight::Regular, 13.5, RED, COLUMN + 40.0, 6);
+        let words = layout(ui, notice, Weight::Medium, 16.0, TEXT, ui.available_width().min(COLUMN) - 32.0, 6);
+        let (rect, response) = ui.allocate_exact_size(words.size() + vec2(32.0, 20.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice));
+        ui.painter().rect_filled(rect, 0.0, INK);
+        ui.painter().galley(rect.min + vec2(16.0, 10.0), words, TEXT);
     }
 
-    fn server_step(&mut self, ui: &mut Ui) -> f32 {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-        // The picture has a border of a tenth for the shadow that macOS wants.
-        let whole = rect.expand(9.0);
-        art(ui, "icon", include_bytes!("../../assets/icon/lumen-256.png"), whole.min, whole.size());
-        ui.add_space(20.0);
-        centered(ui, "Connect to Jellyfin", Weight::Semibold, 24.0, TEXT, COLUMN, 1);
-        ui.add_space(26.0);
+    fn server_step(&mut self, ui: &mut Ui) {
+        title(ui, "Jellyfin server", (ui.available_height() * 0.36).min(220.0));
         let busy = self.finding.loading();
         let ready = !self.address.trim().is_empty();
-        let field = entry(ui, &mut self.address, "Server address", None, Some(Go { name: "Connect", ready, busy }));
+        let field = entry(ui, "Address", &mut self.address, "192.168.1.20 or jellyfin.example.com", None, Some(Go { name: "Connect", ready, busy }));
         if self.take_focus() {
             field.edit.request_focus();
         }
@@ -260,93 +257,95 @@ impl SignIn {
             self.notice = None;
             self.find(ui);
         }
-        let end = ui.cursor().top();
         self.notice(ui);
         // Below the field, so that nothing moves when they answer while someone is typing.
         let mut picked = None;
         if let Some(servers) = self.nearby.get().filter(|s| !s.is_empty()) {
-            ui.add_space(28.0);
-            centered(ui, "On your network", Weight::Regular, 13.0, DIM, COLUMN, 1);
-            ui.add_space(10.0);
-            let (block, _) = ui.allocate_exact_size(vec2(COLUMN, servers.len() as f32 * 52.0), Sense::hover());
-            ui.painter().rect_filled(block, 10.0, SURFACE);
-            for (i, server) in servers.iter().enumerate() {
-                let line = Rect::from_min_size(block.min + vec2(0.0, i as f32 * 52.0), vec2(COLUMN, 52.0));
-                if i > 0 {
-                    ui.painter().hline(line.left() + 16.0..=line.right(), line.top(), Stroke::new(1.0, white(0.08)));
+            ui.add_space(32.0);
+            label(ui, "On your network", Weight::Medium, 15.0, INK_DIM, 1);
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                for server in servers {
+                    if server_line(ui, server) && !busy {
+                        picked = Some(server.address.clone());
+                    }
                 }
-                if server_line(ui, line, server) && !busy {
-                    picked = Some(server.address.clone());
-                }
-            }
+            });
+        } else if self.nearby.loading() {
+            ui.add_space(32.0);
+            label(ui, "Looking on your network", Weight::Medium, 15.0, INK_DIM, 1);
+            ui.add_space(8.0);
+            wait_here(ui);
         }
         if let Some(address) = picked {
             self.address = address;
             self.notice = None;
             self.find(ui);
         }
-        end
     }
 
-    fn users_step(&mut self, ui: &mut Ui) -> f32 {
-        let Some(found) = &self.found else { return ui.cursor().top() };
+    fn users_step(&mut self, ui: &mut Ui) {
+        const GAP: f32 = 20.0;
+        const NAME: f32 = 44.0;
+        const RING: f32 = 6.0;
+        const BELOW: f32 = 70.0;
+        let Some(found) = &self.found else { return };
         let (users, client) = (found.users.clone(), found.client.clone());
-        let start = ui.cursor().top();
-        centered(ui, found.name(), Weight::Semibold, 28.0, TEXT, 600.0, 1);
-        ui.add_space(34.0);
-        let above = ui.cursor().top() - start;
-        // Even lines: six people are three and three, not five and one.
-        let fits = ((ui.available_width() / TILE.x) as usize).clamp(1, 6);
-        let lines = users.len().div_ceil(fits).max(1);
-        let columns = users.len().div_ceil(lines);
-        // Room for faces that grow and rings around them, which would be cut off at the edge.
-        const RING: f32 = 12.0;
-        let full = lines as f32 * TILE.y - 28.0 + RING * 2.0;
-        let screen = ui.ctx().content_rect().height() - NAV_HEIGHT - 90.0;
-        let height = full.min((screen - above).max(TILE.y));
-        let middle = ui.max_rect().center().x;
-        let width = columns as f32 * TILE.x;
-        let place = Rect::from_min_size(pos2(middle - width / 2.0, ui.cursor().top() - RING), vec2(width, height));
-        let mut picked = None;
+        title(ui, "Who is watching?", (ui.available_height() * 0.19).clamp(52.0, 120.0));
+        self.notice(ui);
+        if self.notice.is_some() {
+            ui.add_space(20.0);
+        }
+        // As large as they can be and still all be seen.
+        let room = ui.available_size() - vec2(0.0, BELOW);
+        let largest = |columns: usize| {
+            let lines = users.len().div_ceil(columns) as f32;
+            ((room.x + GAP) / columns as f32 - GAP).min(room.y / lines - NAME).min(232.0)
+        };
+        // Whole lines look better than one person left over, even if a little smaller.
+        let worth = |columns: usize| largest(columns) * (1.0 + 0.02 * columns as f32) * if users.len().is_multiple_of(columns) { 1.0 } else { 0.8 };
+        let columns = (1..=users.len().clamp(1, 12)).max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(1);
+        // With very many people the list scrolls.
+        let (columns, face) = match largest(columns) {
+            face if face >= 100.0 => (columns, face.floor()),
+            _ => (((room.x + GAP) / (112.0 + GAP)) as usize, 112.0),
+        };
+        let full = users.len().div_ceil(columns) as f32 * (face + NAME);
         let busy = self.signing.loading();
+        let mut picked = None;
+        // A little larger than the faces, or the line around them would be cut off.
+        let place = Rect::from_min_size(ui.cursor().min - Vec2::splat(RING), vec2(room.x + RING * 2.0, full.min(room.y) + RING));
         at(ui, place, |ui| {
             egui::ScrollArea::vertical().max_height(place.height()).auto_shrink(false).show(ui, |ui| {
-                let (all, _) = ui.allocate_exact_size(vec2(width, full), Sense::hover());
+                let (all, _) = ui.allocate_exact_size(vec2(room.x, full + RING), Sense::hover());
                 for (i, user) in users.iter().enumerate() {
-                    let line = i / columns;
-                    let in_line = (users.len() - line * columns).min(columns);
-                    let left = all.center().x - in_line as f32 * TILE.x / 2.0 + (TILE.x - FACE) / 2.0;
-                    let corner = pos2(left + (i % columns) as f32 * TILE.x, all.top() + RING + line as f32 * TILE.y);
-                    let rect = Rect::from_min_size(corner, vec2(FACE, FACE + 34.0));
-                    let response = ui.interact(rect, ui.scope_id().with(("face", i)), Sense::click());
+                    let corner = all.min + Vec2::splat(RING) + vec2((i % columns) as f32 * (face + GAP), (i / columns) as f32 * (face + NAME));
+                    let picture = Rect::from_min_size(corner, Vec2::splat(face));
+                    let whole = Rect::from_min_size(corner, vec2(face, face + NAME - 8.0));
+                    let response = ui.interact(whole, ui.scope_id().with(("face", i)), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &user.name));
                     if response.gained_focus() {
-                        ui.scroll_to_rect(rect.expand(RING), None);
+                        ui.scroll_to_rect(whole.expand(RING), None);
                     }
-                    let lift = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.14);
-                    let face = Rect::from_min_size(corner, Vec2::splat(FACE)).scale_from_center(1.0 + 0.06 * lift);
-                    portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
+                    portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), picture);
+                    if response.hovered() || response.has_focus() {
+                        ui.painter().rect_stroke(picture, 0.0, Stroke::new(5.0, INK), StrokeKind::Outside);
+                    }
                     if busy && self.user.as_ref().is_some_and(|s| s.id == user.id) {
-                        ui.painter().circle_filled(face.center(), face.width() / 2.0, black(0.55));
-                        spinner(ui, face.center(), 14.0);
+                        waiting(ui, Rect::from_min_size(picture.left_bottom() - vec2(0.0, 6.0), vec2(face, 6.0)), INK, TEXT);
                     }
-                    if response.has_focus() {
-                        ui.painter().circle_stroke(face.center(), face.width() / 2.0 + 3.0, Stroke::new(2.0, TEXT));
-                    }
-                    let galley = layout(ui, &user.name, Weight::Medium, 15.0, white(0.70 + 0.30 * lift), TILE.x - 8.0, 1);
-                    ui.painter().galley(pos2(face.center().x - galley.size().x / 2.0, corner.y + FACE + 14.0), galley, TEXT);
+                    let name = layout(ui, &user.name, Weight::Semibold, 20.0, INK, face, 1);
+                    ui.painter().galley(picture.left_bottom() + vec2(0.0, 9.0), name, INK);
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !busy {
                         picked = Some(Some(user.clone()));
                     }
                 }
             });
         });
-        ui.add_space(height - RING * 2.0 + 34.0);
-        if link(ui, "Someone else", 14.0, DIM).clicked() && !busy {
+        let other = Rect::from_min_size(pos2(ui.cursor().left(), place.bottom() + 14.0), vec2(room.x, FIELD));
+        if at(ui, other, |ui| ink_button(ui, "Someone else", false)).clicked() && !busy {
             picked = Some(None);
         }
-        let end = ui.cursor().top();
-        self.notice(ui);
         if let Some(user) = picked {
             let open = user.as_ref().is_some_and(|u| u.has_password == Some(false));
             self.pick(user);
@@ -356,7 +355,6 @@ impl SignIn {
                 self.go(Step::Password);
             }
         }
-        end
     }
 
     fn pick(&mut self, user: Option<User>) {
@@ -366,69 +364,71 @@ impl SignIn {
         self.user = user;
     }
 
-    fn password_step(&mut self, ui: &mut Ui) -> f32 {
-        let Some(found) = &self.found else { return ui.cursor().top() };
+    fn password_step(&mut self, ui: &mut Ui) {
+        let Some(found) = &self.found else { return };
         let (client, codes) = (found.client.clone(), found.codes);
+        let mut form = ui.available_rect_before_wrap();
         if let Some(user) = &self.user {
-            let (face, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
+            let side = (form.width() * 0.3).min(form.height()).clamp(110.0, 320.0);
+            let face = Rect::from_min_size(form.min, Vec2::splat(side));
             portrait(ui, self.images.as_ref(), &client, &user.id, &user.name, user.primary_image_tag.as_deref(), face);
-            ui.add_space(16.0);
-            centered(ui, &user.name, Weight::Semibold, 22.0, TEXT, COLUMN, 1);
-        } else {
-            centered(ui, found.name(), Weight::Semibold, 28.0, TEXT, 600.0, 1);
+            form.min.x = face.right() + (form.width() * 0.045).max(24.0);
         }
-        ui.add_space(24.0);
-        let name = self.user.is_none().then(|| {
-            let name = entry(ui, &mut self.name, "User name", None, None).edit;
-            ui.add_space(10.0);
-            name
-        });
-        let busy = self.signing.loading();
-        // An account without a password is fine too.
-        let ready = !self.name.trim().is_empty() && (self.user.is_none() || !self.password.is_empty());
-        let field = entry(ui, &mut self.password, "Password", Some(&mut self.reveal), Some(Go { name: "Sign in", ready, busy }));
-        if self.take_focus() {
-            name.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&field.edit).request_focus();
-        }
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
-        if enter && name.as_ref().is_some_and(|n| n.lost_focus()) {
-            field.edit.request_focus();
-        } else if (field.go || (enter && field.edit.lost_focus())) && !self.name.trim().is_empty() && !busy {
-            self.sign_in(ui);
-        }
-        self.notice(ui);
-        if codes {
-            ui.add_space(20.0);
-            if link(ui, "Use a code instead", 13.5, DIM).clicked() && !self.quick.loading() {
-                self.notice = None;
-                self.quick = Loader::start(ui.ctx(), move || client.quick_connect_start());
+        at(ui, form, |ui| {
+            title(ui, self.user.as_ref().map_or("Sign in", |u| &u.name), if self.user.is_some() { (form.height() * 0.24).clamp(60.0, 130.0) } else { (form.height() * 0.2).clamp(52.0, 120.0) });
+            let name = self.user.is_none().then(|| {
+                let name = entry(ui, "User name", &mut self.name, "", None, None).edit;
+                ui.add_space(16.0);
+                name
+            });
+            let busy = self.signing.loading();
+            // An account without a password is fine too.
+            let ready = !self.name.trim().is_empty() && (self.user.is_none() || !self.password.is_empty());
+            let field = entry(ui, "Password", &mut self.password, "", Some(&mut self.reveal), Some(Go { name: "Sign in", ready, busy }));
+            if self.take_focus() {
+                name.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&field.edit).request_focus();
             }
-        }
-        // Counted without the notice, so that the form stays where it is when one appears.
-        field.edit.rect.bottom() + if codes { 45.0 } else { 0.0 }
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            if enter && name.as_ref().is_some_and(|n| n.lost_focus()) {
+                field.edit.request_focus();
+            } else if (field.go || (enter && field.edit.lost_focus())) && !self.name.trim().is_empty() && !busy {
+                self.sign_in(ui);
+            }
+            self.notice(ui);
+            if codes {
+                ui.add_space(24.0);
+                if link(ui, "Use a code instead", 16.0, INK).clicked() && !self.quick.loading() {
+                    self.notice = None;
+                    self.quick = Loader::start(ui.ctx(), move || client.quick_connect_start());
+                }
+                if self.quick.loading() {
+                    ui.add_space(8.0);
+                    wait_here(ui);
+                }
+            }
+        });
     }
 
-    fn code_step(&mut self, ui: &mut Ui) -> f32 {
+    fn code_step(&mut self, ui: &mut Ui) {
         let code = self.code.as_ref().map(|c| c.code.clone()).unwrap_or_default();
-        centered(ui, "Quick Connect", Weight::Semibold, 24.0, TEXT, COLUMN, 1);
-        ui.add_space(30.0);
-        // Only to be read, so just large and well apart.
-        let digits: Vec<_> = code.chars().map(|c| layout(ui, &c.to_string(), Weight::Semibold, 48.0, TEXT, 100.0, 1)).collect();
-        const STEP: f32 = 46.0;
-        let (row, response) = ui.allocate_exact_size(vec2(digits.len() as f32 * STEP, 54.0), Sense::hover());
+        let room = ui.available_size();
+        label(ui, "Quick Connect", Weight::Semibold, 26.0, INK, 1);
+        ui.add_space(4.0);
+        // To be read from across the room, so as large as it goes.
+        let one = layout(ui, &code, Weight::Bold, 100.0, INK, f32::INFINITY, 1).size().x.max(1.0);
+        let size = (room.x / one * 100.0).min((room.y - 170.0).max(80.0));
+        let digits = layout(ui, &code, Weight::Bold, size, INK, f32::INFINITY, 1);
+        let (rect, response) = ui.allocate_exact_size(vec2(digits.size().x, size * 0.86), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &code));
-        for (i, digit) in digits.into_iter().enumerate() {
-            let x = row.left() + (i as f32 + 0.5) * STEP - digit.size().x / 2.0;
-            ui.painter().galley(pos2(x, row.top()), digit, TEXT);
-        }
-        ui.add_space(26.0);
-        centered(ui, "Open Jellyfin where you are signed in already, choose Quick Connect in the user menu and enter this code.", Weight::Regular, 14.5, DIM, 380.0, 4);
-        ui.add_space(26.0);
-        let (wait, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        spinner(ui, wait.center(), 8.0);
-        let end = ui.cursor().top();
+        ui.painter().galley(rect.min - vec2(size * 0.03, size * 0.04), digits, INK);
+        ui.add_space(16.0);
+        ui.scope(|ui| {
+            ui.set_max_width(COLUMN);
+            label(ui, "Open Jellyfin where you are signed in already, choose Quick Connect in the user menu and enter this code.", Weight::Regular, 17.0, INK, 4);
+        });
+        ui.add_space(20.0);
+        wait_here(ui);
         self.notice(ui);
-        end
     }
 
     fn quick_connect(&mut self, ui: &Ui) {
@@ -468,15 +468,45 @@ impl SignIn {
     }
 }
 
-fn centered(ui: &mut Ui, text: &str, weight: Weight, size: f32, color: Color32, width: f32, rows: usize) {
-    let width = width.min(ui.available_width());
-    let galley = layout_centered(ui, text, weight, size, color, width, rows);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter().galley(rect.center_top(), galley, color);
+/// What this step is about, in the largest type that fits.
+fn title(ui: &mut Ui, text: &str, height: f32) {
+    let width = ui.available_width();
+    let large = layout(ui, text, Weight::Bold, height, INK, f32::INFINITY, 1);
+    // One line right across, unless that would make it small.
+    let size = (height * width / large.size().x.max(1.0)).min(height);
+    let words = if size >= 48.0 { layout(ui, text, Weight::Bold, size, INK, f32::INFINITY, 1) } else { headline(ui, text, INK, width, 160.0) };
+    let (rect, response) = ui.allocate_exact_size(words.size(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, text));
+    ui.painter().galley(rect.min, words, INK);
+    ui.add_space(24.0);
 }
 
-/// The arrow at the end of a field that does what the page is for.
+/// Something is on its way.
+fn wait_here(ui: &mut Ui) {
+    let (line, _) = ui.allocate_exact_size(vec2(160.0, 5.0), Sense::hover());
+    waiting(ui, line, Color32::from_rgb(232, 208, 200), INK);
+}
+
+/// A button on paper: a block of ink, or its outline.
+fn ink_button(ui: &mut Ui, text: &str, strong: bool) -> Response {
+    let words = layout(ui, text, Weight::Semibold, 20.0, TEXT, 300.0, 1);
+    let (rect, response) = ui.allocate_exact_size(vec2(words.size().x + 44.0, FIELD), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+    let solid = strong || (response.hovered() && ui.is_enabled());
+    let fill = match (solid, response.hovered() && strong) {
+        (true, true) => BACKGROUND,
+        (true, false) => INK,
+        _ => Color32::TRANSPARENT,
+    };
+    ui.painter().rect(rect, 0.0, fill, Stroke::new(2.0, INK), StrokeKind::Inside);
+    ui.painter().galley_with_override_text_color(rect.center() - words.size() / 2.0, words, if solid { TEXT } else { INK });
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect.expand(3.0), 0.0, Stroke::new(2.0, INK), StrokeKind::Outside);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The button at the end of a field that does what the page is for.
 struct Go {
     name: &'static str,
     ready: bool,
@@ -484,73 +514,79 @@ struct Go {
 }
 
 struct Entry {
-    edit: egui::Response,
+    edit: Response,
     go: bool,
 }
 
-/// A text field. With `reveal` it hides what is typed, unless told otherwise.
-fn entry(ui: &mut Ui, text: &mut String, hint: &str, reveal: Option<&mut bool>, go: Option<Go>) -> Entry {
+/// A line to write on, with what belongs there above it. With `reveal` it hides what is typed, unless told otherwise.
+fn entry(ui: &mut Ui, name: &str, text: &mut String, example: &str, reveal: Option<&mut bool>, go: Option<Go>) -> Entry {
+    let width = ui.available_width().min(COLUMN);
+    let above = label(ui, name, Weight::Medium, 15.0, INK_DIM, 1);
     // Clickable, but no stop for the Tab key: that is the field inside.
-    let (rect, frame) = ui.allocate_exact_size(vec2(COLUMN, FIELD), Sense::CLICK);
+    let (all, frame) = ui.allocate_exact_size(vec2(width, FIELD), Sense::CLICK);
+    let button = go.as_ref().map(|go| layout(ui, go.name, Weight::Semibold, 20.0, TEXT, 300.0, 1).size().x + 44.0);
+    let rect = Rect::from_min_max(all.min, pos2(all.right() - button.map_or(0.0, |b| b + 16.0), all.bottom()));
     let hidden = reveal.as_ref().is_some_and(|r| !**r);
     let filled = !text.is_empty();
-    let background = ui.painter().add(egui::Shape::Noop);
-    let arrow = Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), Vec2::splat(28.0));
-    let eye = arrow.translate(vec2(-34.0, 0.0));
-    let mut inner = rect.shrink2(vec2(14.0, 0.0));
-    if go.is_some() {
-        inner.max.x = if reveal.is_some() { eye.left() } else { arrow.left() } - 6.0;
+    let eye = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), Vec2::splat(36.0));
+    let mut inner = rect;
+    if reveal.is_some() {
+        inner.max.x = eye.left() - 6.0;
     }
-    let font = Weight::Regular.font(15.0);
     let edit = egui::TextEdit::singleline(text)
-        .hint_text(egui::RichText::new(hint).font(font.clone()).color(FAINT))
+        .hint_text(egui::RichText::new(example).font(Weight::Regular.font(18.0)).color(INK_DIM))
         .password(hidden)
-        .font(font)
+        .font(Weight::Semibold.font(27.0))
+        .text_color(INK)
         .desired_width(inner.width())
         .margin(egui::Margin::ZERO)
-        .align(egui::Align2::LEFT_CENTER)
+        .align(Align2::LEFT_CENTER)
         .frame(egui::Frame::NONE);
-    let response = ui.put(inner, edit);
+    let response = ui.put(inner, edit).labelled_by(above.id);
     // After the field, so that Tab gets to the field first.
     if let Some(reveal) = reveal.filter(|_| filled) {
         let (glyph, name) = if *reveal { (icon::EYE_SLASH, "Hide password") } else { (icon::EYE, "Show password") };
-        if at(ui, eye, |ui| icon_button(ui, glyph, 28.0, name, false, false)).clicked() {
+        let look = ui.interact(eye, response.id.with("eye"), Sense::click());
+        look.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let on = look.hovered() || look.has_focus();
+        if on {
+            ui.painter().rect_filled(eye, 0.0, INK);
+        }
+        ui.painter().text(eye.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(20.0), if on { TEXT } else { INK });
+        if look.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name).clicked() {
             *reveal = !*reveal;
             response.request_focus();
         }
     }
+    let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - if response.has_focus() { 4.0 } else { 2.0 }), rect.max);
+    ui.painter().rect_filled(line, 0.0, INK);
     let mut gone = false;
-    if let Some(go) = go {
+    if let (Some(go), Some(button)) = (go, button) {
+        let place = Rect::from_min_max(pos2(all.right() - button, all.top()), all.max);
+        gone = at(ui, place, |ui| ui.add_enabled_ui(go.ready && !go.busy, |ui| ink_button(ui, go.name, go.ready || go.busy)).inner).clicked();
         if go.busy {
-            spinner(ui, arrow.center(), 8.0);
-        } else if go.ready {
-            let button = ui.interact(arrow, response.id.with("go"), Sense::click());
-            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, go.name));
-            let hover = ui.ctx().animate_bool_with_time(button.id, button.hovered(), 0.12);
-            ui.painter().circle_filled(arrow.center(), 14.0, TEXT.lerp_to_gamma(Color32::from_gray(205), hover));
-            ui.painter().text(arrow.center(), Align2::CENTER_CENTER, icon::ARROW_RIGHT, Weight::Line.font(16.0), Color32::BLACK);
-            focus_ring(ui, &button, arrow, 14.0);
-            gone = button.on_hover_cursor(CursorIcon::PointingHand).clicked();
+            // The line written on is the line that waits.
+            waiting(ui, Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), rect.max), Color32::from_rgb(232, 208, 200), INK);
         }
     }
     if frame.on_hover_cursor(CursorIcon::Text).clicked() {
         response.request_focus();
     }
-    let lit = ui.ctx().animate_bool_with_time(response.id.with("lit"), response.has_focus(), 0.12);
-    let border = Stroke::new(1.0, white(0.10 + 0.25 * lit));
-    ui.painter().set(background, egui::epaint::RectShape::new(rect, 10.0, SURFACE, border, StrokeKind::Inside));
     Entry { edit: response, go: gone }
 }
 
 /// A server that answered from the home network.
-fn server_line(ui: &mut Ui, rect: Rect, server: &Nearby) -> bool {
-    let response = ui.interact(rect, ui.scope_id().with(("server", &server.address)), Sense::click());
+fn server_line(ui: &mut Ui, server: &Nearby) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(COLUMN), 48.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &server.name));
-    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
-    ui.painter().rect_filled(rect, 10.0, white(0.06 * hover));
-    let address = layout(ui, server.address.split("://").last().unwrap_or_default(), Weight::Regular, 13.0, DIM, 150.0, 1);
-    let name = layout(ui, &server.name, Weight::Medium, 15.0, TEXT, rect.width() - address.size().x - 48.0, 1);
-    ui.painter().galley(pos2(rect.right() - 16.0 - address.size().x, rect.center().y - address.size().y / 2.0), address, DIM);
-    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - name.size().y / 2.0), name, TEXT);
+    let on = response.hovered() || response.has_focus();
+    let (color, second, inset) = if on { (TEXT, DIM, 12.0) } else { (INK, INK_DIM, 0.0) };
+    if on {
+        ui.painter().rect_filled(rect, 0.0, INK);
+    }
+    let address = layout(ui, server.address.split("://").last().unwrap_or_default(), Weight::Regular, 16.0, second, 240.0, 1);
+    let name = layout(ui, &server.name, Weight::Semibold, 24.0, color, rect.width() - address.size().x - 48.0, 1);
+    ui.painter().galley(pos2(rect.right() - inset - address.size().x, rect.center().y - address.size().y / 2.0), address, second);
+    ui.painter().galley(pos2(rect.left() + inset, rect.center().y - name.size().y / 2.0), name, color);
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
