@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{Settings, SubtitleMode};
 use crate::jellyfin::playback::{Plan, PlanError, PlanRequest, Report, ReportKind, Reporter};
-use crate::jellyfin::{APART, Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
+use crate::jellyfin::{Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
 use crate::player::{EngineKind, EngineProblem, Engines, FrameSink, OpenRequest, Phase, Playback, TrackKind};
 
 /// Why VLC gave up on a video that did play.
@@ -99,7 +99,7 @@ fn explain(history: &History, item: &str) -> Failure {
     let converted = history.iter().any(|(s, t)| s.convert && matches!(t, Trouble::Playback(_)));
     if tried.is_empty() {
         let message = if engines.len() > 1 {
-            "Lumen needs VLC or mpv to play a video, and neither works on this computer. Fix one of them, VLC is the easier one, then press Try again."
+            "Lumen plays your videos with VLC, and with mpv if VLC does not work. Right now it can use neither. Fix one of them and press Try again; VLC is the easiest."
         } else {
             "Lumen could not start the video player it needs. Fix it as described below and press Try again."
         };
@@ -107,9 +107,9 @@ fn explain(history: &History, item: &str) -> Failure {
     }
     let mut message = format!("Lumen tried to play it with {}", tried.join(" and with "));
     if converted {
-        message += ", and also asked the server to convert it";
+        message += ", and also asked your server to convert it";
     }
-    message += ". Nothing worked. The file may be damaged, or the connection to the server may be too unstable. Try another video: if that one plays, the problem is this file.";
+    message += ". Nothing worked. The file may be damaged, or the connection to your server may be too unstable. Try another video: if that one plays, the problem is this file.";
     // A missing backup is worth mentioning only after the main player failed on the file.
     Failure { title: format!("\"{item}\" would not play"), message, engines, details }
 }
@@ -307,7 +307,7 @@ impl Session {
                 self.stage = match work.outcome {
                     Outcome::Opened(opened) => Stage::Running(Running { opened: *opened, since: Instant::now(), started: None, playing_since: None, tracks_set: false, added: Vec::new() }),
                     Outcome::Server(error) => Stage::Failed(Failure {
-                        title: "The server could not send this video".into(),
+                        title: "Your server could not send this video".into(),
                         message: error.to_string(),
                         engines: Vec::new(),
                         details: format!("{error:?}"),
@@ -370,7 +370,7 @@ impl Session {
         if let (true, Some(before)) = (stalling && self.stalled < STALL_LIMIT, before) {
             self.stalled += before.elapsed();
             if self.stalled >= STALL_LIMIT && can_convert {
-                self.say("The connection is slow for this video. A lower quality will play better.");
+                self.say("Your connection is slow for this video. A lower quality will play better.");
             }
         }
         let Stage::Running(run) = &mut self.stage else { return };
@@ -426,11 +426,11 @@ impl Session {
         let engine_failed = self.history.iter().any(|(s, _)| s.engine == EngineKind::Vlc);
         let slow = matches!(self.history.iter().rfind(|(s, _)| s.engine == EngineKind::Vlc), Some((_, Trouble::Playback(r))) if r == TOO_SLOW);
         if step.convert && slow {
-            self.say("This video is too heavy for this computer, so the server is converting it");
+            self.say("This video is too heavy for this computer, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && slow {
             self.say("This video is too heavy for VLC on this computer, so Lumen is using mpv");
         } else if step.convert && !self.history.is_empty() {
-            self.say("This file did not play directly, so the server is converting it");
+            self.say("This file did not play directly, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && engine_failed && !std::mem::replace(&mut self.told_backup, true) {
             self.say("VLC is not working, so Lumen is using mpv");
         }
@@ -464,7 +464,7 @@ impl Session {
             self.report(ReportKind::Stop);
             self.stage = Stage::Failed(Failure {
                 title: "The connection was lost".into(),
-                message: "Lumen kept losing the stream from the server. Check your internet connection, then press Try again to continue where you were.".into(),
+                message: "Lumen kept losing the stream from your server. Check your internet connection, then press Try again to continue where you were.".into(),
                 engines: Vec::new(),
                 details: format!("{}: {reason}", step.engine.name()),
             });
@@ -691,14 +691,6 @@ impl Session {
         }
     }
 
-    /// Until the first picture: which player opens it, and whether the server converts it on the way.
-    pub fn opening(&self) -> Option<(EngineKind, bool)> {
-        match &self.stage {
-            Stage::Running(run) if run.started.is_none() => Some((run.opened.step.engine, run.opened.plan.converted)),
-            _ => None,
-        }
-    }
-
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -725,7 +717,7 @@ impl Session {
         }
     }
 
-    /// What is on screen, "4K HEVC   Dolby Vision   62 Mbit/s", and how it gets there, "DTS-HD MA 5.1   Original file   VLC".
+    /// What is on screen, "4K HEVC · Dolby Vision · 62 Mbit/s", and how it gets there, "DTS-HD MA 5.1 · Original file · VLC".
     pub fn how(&self) -> [String; 2] {
         let Stage::Running(run) = &self.stage else { return Default::default() };
         let source = &run.opened.plan.source;
@@ -738,7 +730,7 @@ impl Session {
         let sound = source.streams("Audio").find(|s| Some(s.index) == self.audio()).map(|s| s.format());
         let way = if run.opened.plan.converted { "Converted by the server" } else { "Original file" };
         let way = [sound, Some(way.to_owned()), Some(run.opened.step.engine.name().to_owned())];
-        let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(APART);
+        let join = |parts: [Option<String>; 3]| parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ");
         [join(picture), join(way)]
     }
 

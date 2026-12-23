@@ -59,6 +59,8 @@ pub struct Cx {
     pub libraries: Vec<Item>,
     /// Version, sound and subtitles chosen before pressing Play, by item.
     pub picks: HashMap<String, Picks>,
+    /// What the page in front has painted across the window, for the glass above it.
+    pub behind: Option<Behind>,
 }
 
 impl Cx {
@@ -236,11 +238,6 @@ impl eframe::App for App {
         }
     }
 
-    /// Dark before anything is drawn, too.
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BACKGROUND.to_normalized_gamma_f32()
-    }
-
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -256,6 +253,7 @@ impl App {
             user_id: auth.user.id,
             user_name: auth.user.name,
             avatar_tag: auth.user.primary_image_tag,
+            picture: None,
         });
         settings.save();
         Screen::Main(Box::new(Main::new(ctx, client, settings)))
@@ -279,6 +277,7 @@ impl Main {
             actions: Vec::new(),
             libraries: Vec::new(),
             picks: HashMap::new(),
+            behind: None,
             client,
             settings,
             changes,
@@ -371,6 +370,7 @@ impl Main {
         }
         let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("page", depth, self.tab.name())));
         child.spacing_mut().item_spacing = Vec2::ZERO;
+        self.cx.behind = None;
         open.scroll = open.page.show(&mut child, &mut self.cx);
     }
 
@@ -466,88 +466,105 @@ impl Main {
         }
     }
 
-    /// The line of words at the top. It has its own ground; pictures begin below it.
+    /// Floats at the top: the way back, the tabs in the middle, search and account on the right.
     fn bar(&mut self, ui: &mut Ui) {
+        const TAB: f32 = 48.0;
         let area = ui.max_rect();
-        let small = area.width() < 480.0;
-        let gap = if small { 18.0 } else { 28.0 };
         let bar = Rect::from_min_size(area.min, vec2(area.width(), NAV_HEIGHT));
-        ui.painter().rect_filled(bar, 0.0, BACKGROUND);
+        let scroll = self.stack.last().map_or(0.0, |o| o.scroll);
+        // What scrolls away under the bar fades out before it gets there.
+        let shade = (scroll / 90.0).clamp(0.0, 1.0) * if self.cx.behind.is_some() { 0.70 } else { 0.92 };
+        gradient(ui.painter(), bar, black(shade), black(0.0), false);
         window_drag(ui, bar);
 
         let mut select = None;
+        let behind = self.cx.behind.take();
         let side = margin(area.width());
-        let mut left = bar.left() + if mac_buttons(ui) { side.max(124.0) } else { side };
-        // The way back, in the margin, so that the words never move.
+        let mac = cfg!(target_os = "macos") && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let mut left = bar.left() + if mac { side.max(88.0) } else { side };
+        let right = bar.right() - side;
         if self.stack.len() > 1 {
-            // Unless the margin is too small for it.
-            left = left.max(bar.left() + 39.0);
-            let place = Rect::from_center_size(pos2(left - 22.0, bar.center().y + 1.0), Vec2::splat(32.0));
-            if at(ui, place, |ui| icon_button(ui, icon::ARROW_LEFT, 32.0, "Back", false, false)).clicked() {
+            let place = Rect::from_center_size(pos2(left + TAB / 2.0, bar.center().y), Vec2::splat(TAB));
+            if at(ui, place, |ui| glass_button(ui, &self.cx.images, behind.as_ref(), icon::CARET_LEFT, TAB, "Back", false)).clicked() {
                 self.cx.actions.push(Action::Back);
             }
         }
-
-        let server = self.cx.settings.server.clone().unwrap_or_default();
-        let mut right = bar.right() - side;
-        // Only the start of a long name; the menu has all of it.
-        let person = NavWord::new(ui, &server.user_name, if small { 70.0 } else { 130.0 });
-        right -= person.width();
-        let account = person.show(ui, pos2(right, bar.center().y), "Account", egui::Role::Button, self.tab == Tab::Settings);
-        egui::Popup::menu(&account).align(egui::RectAlign::BOTTOM_END).gap(0.0).show(|ui| {
-            ui.set_width(250.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 10 }).show(ui, |ui| {
-                label(ui, &server.user_name, Weight::Semibold, 19.0, TEXT, 1);
-                label(ui, &server.name, Weight::Regular, 14.5, DIM, 1);
-            });
-            if menu_line(ui, icon::GEAR_SIX, "Settings") {
-                select = Some(Tab::Settings);
-            }
-            if menu_line(ui, icon::SIGN_OUT, "Sign out") {
-                self.cx.actions.push(Action::SignOut);
-            }
-        });
-        let search = NavWord::new(ui, "Search", 200.0);
-        right -= gap + search.width();
-        if search.show(ui, pos2(right, bar.center().y), "Search", egui::Role::Tab, self.tab == Tab::Search).clicked() {
-            select = Some(Tab::Search);
-        }
+        left += TAB + 14.0;
 
         let mut tabs = vec![(Tab::Home, "Home".to_owned())];
         tabs.extend(self.cx.libraries.iter().filter(|l| l.collection_type.as_deref() != Some("livetv")).map(|l| (Tab::Library(l.id.clone()), l.name.clone())));
         tabs.push((Tab::MyList, "My List".into()));
-        let words: Vec<_> = tabs.into_iter().map(|(tab, name)| (NavWord::new(ui, &name, 220.0), tab, name)).collect();
-        let more = NavWord::new(ui, "More", 200.0);
-        let room = right - gap * 1.5 - left;
-        let all = words.iter().map(|(word, ..)| word.width() + gap).sum::<f32>() - gap;
-        let room = if all > room { room - more.width() - gap } else { room };
-        let mut x = left;
-        let mut rest = Vec::new();
-        for (word, tab, name) in words {
-            let width = word.width();
-            if !rest.is_empty() || x + width > left + room {
-                rest.push((tab, name));
-                continue;
-            }
-            if word.show(ui, pos2(x, bar.center().y), &name, egui::Role::Tab, self.tab == tab).clicked() {
-                select = Some(tab);
-            }
-            x += width + gap;
+        // In the middle of the window, unless that gets in the way of what is on the right.
+        let room = right - (TAB * 2.0 + 10.0) - 14.0 - left - 10.0;
+        let galleys: Vec<_> = tabs.iter().map(|(_, name)| layout(ui, name, Weight::Medium, 14.5, TEXT, 200.0, 1)).collect();
+        let wide = |g: &Arc<egui::Galley>| g.size().x + 34.0;
+        let mut count = galleys.len();
+        while count > 1 && galleys[..count].iter().map(wide).sum::<f32>() + if count < galleys.len() { 42.0 } else { 0.0 } > room {
+            count -= 1;
         }
-        if !rest.is_empty() {
-            let current = rest.iter().any(|(tab, _)| *tab == self.tab);
-            let more = more.show(ui, pos2(x, bar.center().y), "More", egui::Role::Button, current);
-            egui::Popup::menu(&more).gap(0.0).show(|ui| {
-                ui.set_width(250.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (tab, name) in rest {
-                    if choice(ui, &name, self.tab == tab) {
+        let rest = tabs.split_off(count);
+        let width = galleys[..count].iter().map(wide).sum::<f32>() + if rest.is_empty() { 0.0 } else { 42.0 } + 10.0;
+        let start = (bar.center().x - width / 2.0).min(left + room + 10.0 - width).max(left);
+        let pill = Rect::from_min_size(pos2(start, bar.center().y - TAB / 2.0), vec2(width, TAB));
+        glass(ui, &self.cx.images, behind.as_ref(), pill, TAB / 2.0);
+        at(ui, pill.shrink(5.0), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for ((tab, name), galley) in tabs.into_iter().zip(galleys) {
+                    let current = self.tab == tab;
+                    let (rect, response) = ui.allocate_exact_size(vec2(wide(&galley), TAB - 10.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, current, &name));
+                    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
+                    let lit = if current { 0.20 } else { 0.10 * hover };
+                    ui.painter().rect_filled(rect, rect.height() / 2.0, white(lit));
+                    focus_ring(ui, &response, rect.shrink(3.0), rect.height() / 2.0 - 3.0);
+                    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         select = Some(tab);
                     }
                 }
+                if !rest.is_empty() {
+                    ui.add_space(2.0);
+                    let more = icon_button(ui, icon::DOTS_THREE, TAB - 10.0, "More", rest.iter().any(|(t, _)| *t == self.tab), false);
+                    egui::Popup::menu(&more).gap(10.0).show(|ui| {
+                        ui.set_width(210.0);
+                        for (tab, name) in rest {
+                            if choice(ui, &name, self.tab == tab) {
+                                select = Some(tab);
+                            }
+                        }
+                    });
+                }
             });
+        });
+
+        let corner = pos2(right - TAB * 2.0 - 10.0, pill.top());
+        let search = Rect::from_min_size(corner, Vec2::splat(TAB));
+        if at(ui, search, |ui| glass_button(ui, &self.cx.images, behind.as_ref(), icon::MAGNIFYING_GLASS, TAB, "Search", false)).clicked() {
+            select = Some(Tab::Search);
         }
+        at(ui, search.translate(vec2(TAB + 10.0, 0.0)), |ui| {
+            let (rect, avatar) = ui.allocate_exact_size(Vec2::splat(TAB), Sense::click());
+            let server = self.cx.settings.server.clone().unwrap_or_default();
+            avatar_circle(ui, Some(&self.cx.images), &self.cx.client, &server.user_id, &server.user_name, server.avatar_tag.as_deref(), rect);
+            avatar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Account"));
+            focus_ring(ui, &avatar, rect, TAB / 2.0);
+            let avatar = avatar.on_hover_cursor(CursorIcon::PointingHand);
+            egui::Popup::menu(&avatar).align(egui::RectAlign::BOTTOM_END).gap(10.0).show(|ui| {
+                ui.set_width(240.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    label(ui, &server.user_name, Weight::Semibold, 15.0, TEXT, 1);
+                    label(ui, &server.name, Weight::Regular, 13.0, DIM, 1);
+                });
+                if menu_line(ui, icon::GEAR_SIX, "Settings") {
+                    select = Some(Tab::Settings);
+                }
+                if menu_line(ui, icon::SIGN_OUT, "Sign out") {
+                    self.cx.actions.push(Action::SignOut);
+                }
+            });
+        });
         if let Some(tab) = select {
             self.select(tab);
         }
@@ -566,40 +583,6 @@ impl Tab {
     }
 }
 
-/// A word in the line at the top.
-struct NavWord(Arc<egui::Galley>);
-
-impl NavWord {
-    fn new(ui: &Ui, text: &str, room: f32) -> Self {
-        Self(layout(ui, text, Weight::Semibold, 20.0, TEXT, room, 1))
-    }
-
-    fn width(&self) -> f32 {
-        self.0.size().x
-    }
-
-    /// Where one is stands under a bar that hangs from the top of the window.
-    fn show(self, ui: &Ui, left_center: egui::Pos2, name: &str, role: egui::Role, current: bool) -> egui::Response {
-        let size = self.0.size();
-        let rect = Rect::from_min_size(left_center - vec2(0.0, NAV_HEIGHT / 2.0), vec2(size.x, NAV_HEIGHT));
-        let response = ui.interact(rect.expand2(vec2(10.0, 0.0)), ui.scope_id().with(("nav", name)), Sense::click());
-        response.widget_info(|| if role == egui::Role::Tab { egui::WidgetInfo::selected(role, true, current, name) } else { egui::WidgetInfo::labeled(role, true, name) });
-        if current {
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(size.x, 6.0)), 0.0, TEXT);
-        }
-        let color = if current || response.hovered() || response.has_focus() { TEXT } else { DIM };
-        let words = Rect::from_min_size(left_center - vec2(0.0, size.y / 2.0), size);
-        ui.painter().galley_with_override_text_color(words.min, self.0, color);
-        focus_ring(ui, &response, words.expand2(vec2(3.0, 0.0)), 0.0);
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    }
-}
-
-/// Whether the Mac draws its three buttons on top of our page.
-pub fn mac_buttons(ui: &Ui) -> bool {
-    cfg!(target_os = "macos") && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false))
-}
-
 /// On the Mac the page reaches up behind the window's buttons, so the bar has to move the window.
 pub fn window_drag(ui: &mut Ui, bar: Rect) {
     if !cfg!(target_os = "macos") {
@@ -615,22 +598,22 @@ pub fn window_drag(ui: &mut Ui, bar: Rect) {
     }
 }
 
-/// Someone's picture, square, or the first letter of their name.
-pub fn portrait(ui: &Ui, images: Option<&Images>, client: &Client, user: &str, name: &str, tag: Option<&str>, rect: Rect) {
-    ui.painter().rect_filled(rect, 0.0, BACKGROUND);
+pub fn avatar_circle(ui: &Ui, images: Option<&Images>, client: &Client, user: &str, name: &str, tag: Option<&str>, rect: Rect) {
+    let radius = rect.width() / 2.0;
+    ui.painter().circle_filled(rect.center(), radius, SURFACE_HIGH);
     if let Some(tag) = tag
         && let Some((texture, _)) = images.and_then(|i| i.get(&client.avatar_url(user, tag)))
     {
         let uv = images::cover(texture.resolution_vec2(), rect.size(), 0.5);
-        ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+        ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture.id(), uv));
         return;
     }
     let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, Weight::Bold.font(rect.width() * 0.8), TEXT);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, Weight::Semibold.font(radius * 0.95), TEXT);
 }
 
 pub fn run() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([340.0, 240.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Lumen").with_app_id("lumen").with_inner_size([1320.0, 840.0]).with_min_inner_size([760.0, 520.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon/lumen-256.png")) {
         viewport = viewport.with_icon(icon);
     }

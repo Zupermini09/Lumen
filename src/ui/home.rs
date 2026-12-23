@@ -1,202 +1,226 @@
-//! The first page: what was started, what is new, and what fits in the evening.
+//! The front page: one title fills the window, the shelf below it says which.
 
-use std::collections::HashSet;
+use std::time::Instant;
 
-use eframe::egui::{self, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, CursorIcon, Key, Rect, Sense, Stroke, StrokeKind, Ui, epaint::Shadow, pos2, vec2};
 use egui_phosphor::regular as icon;
 
-use super::library::*;
+use super::images::width_step;
 use super::theme::*;
 use super::widgets::*;
 use super::{Action, Cx, Page, loader::Loader};
 use crate::jellyfin::Item;
 
+/// How long the pointer has to rest on a title before the page turns to it.
+const REST: f32 = 0.12;
+const TURN: f32 = 0.45;
+
 pub struct Home {
+    featured: Loader<Vec<Item>>,
     resume: Loader<Vec<Item>>,
     next: Loader<Vec<Item>>,
     latest: Vec<(Item, Loader<Vec<Item>>)>,
-    unseen: Loader<Vec<Item>>,
-    /// Whose picture is up while the pointer is on its name.
-    pointed: Option<String>,
+    /// What the page is about, by id.
+    shown: Option<String>,
+    /// The pictures across the window: this one, and the one it takes over from.
+    art: Option<String>,
+    before: Option<String>,
+    turned: Instant,
+    /// What the pointer rests on, and since when.
+    resting: Option<(String, Instant)>,
 }
 
-/// When something that long would be over, by the clock on the wall.
-pub fn ends(ms: i64) -> String {
-    let end = chrono::Local::now() + chrono::Duration::milliseconds(ms);
-    format!("Ends at {}", end.format("%H:%M"))
-}
-
-/// What is left of something started, or that it is the next one of its show.
-fn remaining(item: &Item) -> String {
-    match item.progress() {
-        Some(_) if item.runtime_ms() > 0 => format!("{} left", duration(item.runtime_ms() - item.resume_ms())),
-        _ => runtime(item),
+/// What was started, what comes next, then things not seen yet.
+fn shelf(sources: [Option<&Vec<Item>>; 3]) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for item in sources.into_iter().flatten().flatten() {
+        let show = |i: &Item| i.series_id.clone().unwrap_or_else(|| i.id.clone());
+        if !items.iter().any(|i| show(i) == show(item)) {
+            items.push(item.clone());
+        }
     }
+    items
 }
 
 impl Home {
     pub fn new(cx: &mut Cx) -> Self {
-        Self { resume: cx.load(|c| c.continue_watching()), next: cx.load(|c| c.next_up()), latest: Vec::new(), unseen: cx.load(|c| c.unseen_films()), pointed: None }
+        Self {
+            featured: cx.load(|c| c.featured()),
+            resume: cx.load(|c| c.continue_watching()),
+            next: cx.load(|c| c.next_up()),
+            latest: Vec::new(),
+            shown: None,
+            art: None,
+            before: None,
+            turned: Instant::now(),
+            resting: None,
+        }
     }
 
-    /// Everything that is under way, the last one first: half-watched things, then the next episodes of shows.
-    fn started(&mut self) -> Vec<Item> {
-        let mut list: Vec<Item> = self.resume.get().map(|r| r.clone()).unwrap_or_default();
-        let shows: HashSet<String> = list.iter().filter_map(|i| i.series_id.clone()).collect();
-        let next = self.next.get().map(|n| n.clone()).unwrap_or_default();
-        list.extend(next.into_iter().filter(|e| e.series_id.as_ref().is_none_or(|s| !shows.contains(s))));
-        list
+    /// The picture across the window. It changes once the new one has arrived, never to black.
+    fn paint_art(&mut self, ui: &Ui, cx: &mut Cx, area: Rect, item: Option<&Item>, scrolled: f32) {
+        let width = width_step(area.width() * ui.ctx().pixels_per_point()).min(2160);
+        let wanted = item.and_then(|i| i.backdrop().or_else(|| i.wide())).map(|image| cx.client.image_url(&image, width));
+        if let Some(url) = wanted.filter(|url| self.art.as_ref() != Some(url))
+            && cx.images.get(&url).is_some()
+        {
+            self.before = self.art.replace(url);
+            self.turned = Instant::now();
+        }
+        let turn = (self.turned.elapsed().as_secs_f32() / TURN).min(1.0);
+        let turn = turn * turn * (3.0 - 2.0 * turn);
+        if turn < 1.0 && self.art.is_some() {
+            ui.ctx().request_repaint();
+        } else {
+            self.before = None;
+        }
+        let layers: Vec<(String, f32)> = self.before.iter().map(|b| (b.clone(), 1.0)).chain(self.art.iter().map(|a| (a.clone(), turn))).collect();
+        for (url, alpha) in &layers {
+            picture_url(ui, cx, url, area, 0.0, 0.2, *alpha);
+        }
+        // Further down the page it goes out of focus and makes room for the rows.
+        if scrolled > 0.0 {
+            for (url, alpha) in &layers {
+                soft_picture(ui, &cx.images, url, area, area, 0.0, alpha * scrolled);
+            }
+            ui.painter().rect_filled(area, 0.0, black(0.5 * scrolled));
+        }
+        let left = Rect::from_min_size(area.min, vec2(area.width() * 0.68, area.height()));
+        gradient(ui.painter(), left, black(0.72), black(0.0), true);
+        let bottom = Rect::from_min_max(pos2(area.left(), area.top() + area.height() * 0.4), area.max);
+        gradient(ui.painter(), bottom, black(0.0), black(0.84), false);
+        gradient(ui.painter(), Rect::from_min_size(area.min, vec2(area.width(), 130.0)), black(0.32), black(0.0), false);
+        // Kept for the sign-in page.
+        if let (Some(url), Some(server)) = (&self.art, &mut cx.settings.server)
+            && server.picture.as_ref() != Some(url)
+        {
+            server.picture = Some(url.clone());
+        }
+        cx.behind = Some(Behind { rect: area, layers });
     }
 
-    /// The last thing that was started, large, with the others by name next to it. Returns them if there are too many for that.
-    fn top(&mut self, ui: &mut Ui, cx: &mut Cx, mut started: Vec<Item>) -> Vec<Item> {
-        // Nothing under way: the newest film or show there is.
-        let fresh = started.is_empty();
-        if fresh {
-            started.extend(self.latest.iter_mut().find_map(|(_, l)| l.get().and_then(|l| l.first().cloned())));
-        }
-        let page = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 10.0));
-        let Some(lead) = started.first().cloned() else {
-            let place = opening_with(ui, page, true);
-            if self.resume.loading() || self.latest.iter().any(|(_, l)| l.loading()) || cx.libraries.is_empty() {
-                ui.painter().rect_filled(place.picture, 0.0, SURFACE);
-                waiting(ui, Rect::from_min_size(place.words.min, vec2(120.0, 4.0)), SURFACE_HIGH, TEXT);
-            }
-            ui.add_space(place.picture.bottom() - page.top());
-            return Vec::new();
-        };
-        let art = |item: &Item| item.backdrop().or_else(|| item.wide()).or_else(|| item.poster());
-        let mut place = opening_with(ui, page, started.iter().any(|i| art(i).is_some()));
-        if place.words.right() <= place.picture.left() {
-            // The first row of cards below has to be whole, or the page looks cut off.
-            let window = ui.ctx().content_rect().height() - NAV_HEIGHT;
-            let row = card_size(CardShape::Poster, measure(CardShape::Poster, page.width(), 100).1).y + 88.0;
-            let bottom = place.picture.top() + (window - row).max(window * 0.45);
-            place.picture.max.y = place.picture.bottom().min(bottom);
-        }
-        let mut words = place.words;
-        let next_to = words.right() <= place.picture.left();
-        if next_to {
-            words.max.y = place.picture.bottom();
-        }
-        ui.painter().rect_filled(place.picture, 0.0, SURFACE);
-        let up = self.pointed.as_ref().and_then(|id| started.iter().find(|i| i.id == *id)).unwrap_or(&lead);
-        backdrop(ui, cx, place.picture, art(up).as_ref(), 1.0);
-        let on_picture = ui.interact(place.picture, ui.scope_id().with("picture"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
-        on_picture.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Details of {}", lead.headline())));
-        if on_picture.clicked() {
-            cx.actions.push(Action::Open(lead.clone()));
-        }
-
-        const LINE: f32 = 36.0;
-        // A few stand next to the picture by name. More than there is room for get a row of pictures below instead.
-        let all = &started[1..];
-        let fit = if next_to { ((words.height() - 244.0) / LINE).clamp(0.0, 4.0) as usize } else { 4 };
-        let rest = if all.len() <= fit { all } else { &[] };
-        let mut pointed = None;
-        let bottom = beside(ui, &place, &lead.id, |ui| {
-            let many = rest.len() as f32;
-            let room = if next_to { words.height() - 170.0 - if rest.is_empty() { 0.0 } else { 58.0 + many * LINE } } else { (ui.ctx().content_rect().height() * 0.25).min(120.0) };
-            let name = headline(ui, lead.headline(), TEXT, words.width(), room.max(if next_to { 80.0 } else { 50.0 }));
-            let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lead.headline()));
-            ui.painter().galley(rect.min, name, TEXT);
-            ui.add_space(10.0);
-            if let Some(code) = lead.episode_code() {
-                label(ui, &facts([code, lead.name.clone()]), Weight::Semibold, 19.0, TEXT, 1);
-                ui.add_space(4.0);
-            }
-            let left = if lead.runtime_ms() > 0 { ends(lead.runtime_ms() - lead.resume_ms()) } else { String::new() };
-            label(ui, &facts([if fresh { lead.years() } else { String::new() }, remaining(&lead), left]), Weight::Medium, 15.5, DIM, 1);
-            ui.add_space(18.0);
+    /// Name, facts and buttons of what is shown, ending at the bottom of `rect`.
+    fn about(&self, ui: &mut Ui, cx: &mut Cx, rect: Rect, item: &Item) {
+        let left = rect.left() + margin(rect.width());
+        let width = (rect.width() * 0.40).clamp(320.0, 560.0).min(rect.width() - margin(rect.width()) * 2.0);
+        let mut y = rect.bottom() - 48.0;
+        at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 48.0)), |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                if primary_button(ui, icon::PLAY, if lead.progress().is_some() { "Resume" } else { "Play" }).clicked() {
-                    cx.actions.push(Action::Play(lead.clone(), None));
-                }
-                if quiet_button(ui, "", "Details").clicked() {
-                    cx.actions.push(Action::Open(lead.clone()));
-                }
-            });
-            if rest.is_empty() {
-                return;
-            }
-            ui.add_space(26.0);
-            label(ui, "Also started", Weight::Medium, 15.5, DIM, 1);
-            ui.add_space(4.0);
-            for item in rest {
-                let (rect, response) = ui.push_id(&item.id, |ui| ui.allocate_exact_size(vec2(words.width(), LINE), Sense::click())).inner;
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Resume {} {}", item.headline(), item.subtitle())));
-                let ground = Rect::from_min_max(rect.min - vec2(10.0, 0.0), rect.max);
-                let (color, dim) = menu_ground(ui, &response, ground);
-                if response.hovered() || response.has_focus() {
-                    pointed = Some(item.id.clone());
-                }
-                let end = facts([item.episode_code().unwrap_or_default(), remaining(item)]);
-                let end = layout(ui, &end, Weight::Regular, 14.5, dim, 200.0, 1);
-                let name = layout(ui, item.headline(), Weight::Semibold, 18.0, color, rect.width() - end.size().x - 26.0, 1);
-                ui.painter().galley(pos2(rect.left(), rect.center().y - name.size().y / 2.0), name, color);
-                ui.painter().galley(pos2(rect.right() - 10.0 - end.size().x, rect.center().y - end.size().y / 2.0), end, dim);
-                if response.clicked() {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let verb = if item.progress().is_some() { "Resume" } else { "Play" };
+                let text = item.episode_code().map_or(verb.to_owned(), |code| format!("{verb} {code}"));
+                if primary_button(ui, icon::PLAY, &text).clicked() {
                     cx.actions.push(Action::Play(item.clone(), None));
                 }
-                response.on_hover_cursor(CursorIcon::PointingHand).context_menu(|ui| item_menu(ui, cx, item));
-            }
-        });
-        if self.pointed != pointed {
-            self.pointed = pointed;
-            ui.ctx().request_repaint();
-        }
-        ui.add_space(bottom - page.top());
-        if rest.is_empty() { all.to_vec() } else { Vec::new() }
-    }
-
-    /// Films nobody here has seen, by how long they take.
-    fn by_length(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Some(films) = self.unseen.get() else { return };
-        const MINUTE: i64 = 60_000;
-        let groups = [("Under an hour and a half", 1, 90), ("Up to two hours", 90, 120), ("Longer", 120, i64::MAX / MINUTE)];
-        let mut groups: Vec<(&str, Vec<&Item>)> = groups
-            .iter()
-            .map(|(name, from, to)| (*name, films.iter().filter(|f| f.progress().is_none() && (from * MINUTE..to * MINUTE).contains(&f.runtime_ms())).collect()))
-            .filter(|(_, list): &(_, Vec<_>)| !list.is_empty())
-            .collect();
-        if groups.is_empty() {
-            return;
-        }
-        for (_, list) in &mut groups {
-            list.truncate(5);
-            list.sort_by_key(|f| f.runtime_ms());
-        }
-        inside(ui, |ui| label(ui, "Not watched yet, by length", Weight::Semibold, 26.0, TEXT, 1));
-        ui.add_space(8.0);
-        let page = ui.available_width();
-        let side = margin(page);
-        // Next to each other where there is room, otherwise below each other.
-        let columns = if page >= 1000.0 { groups.len() } else { 1 };
-        let width = ((page - side * 2.0 - 28.0 * (columns - 1) as f32) / columns as f32).min(620.0);
-        let start = ui.cursor().left() + side;
-        let mut tallest: f32 = 0.0;
-        for (i, (name, list)) in groups.iter().enumerate() {
-            let left = start + if columns > 1 { i as f32 * (width + 28.0) } else { 0.0 };
-            let (height, ()) = column(ui, left, width, |ui| {
-                label(ui, name, Weight::Medium, 15.5, DIM, 1);
-                ui.add_space(8.0);
-                for film in list {
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, 84.0), Sense::hover());
-                    let mut entry = Entry::new(film, vec2(56.0, 84.0));
-                    entry.second = facts([film.years(), film.directed_by()]);
-                    entry.columns = vec![(92.0, runtime(film))];
-                    ui.push_id(&film.id, |ui| entry.show_item(ui, cx, rect, film, false));
-                    ui.add_space(8.0);
+                if glass_button(ui, &cx.images, cx.behind.as_ref(), icon::INFO, 44.0, "Details", false).clicked() {
+                    cx.actions.push(Action::Open(item.clone()));
                 }
             });
-            if columns == 1 {
-                ui.add_space(height + 12.0);
-            }
-            tallest = tallest.max(height);
+        });
+        let room = rect.height();
+        if room > 330.0 {
+            let overview = layout(ui, item.overview.as_deref().unwrap_or(""), Weight::Regular, 15.5, white(0.88), width, 3);
+            y -= 16.0 + overview.size().y;
+            ui.painter().galley(pos2(left, y), overview, TEXT);
         }
-        ui.add_space(if columns > 1 { tallest } else { 0.0 } + 28.0);
+        if item.is("Episode") && room > 250.0 {
+            let name = layout(ui, &item.name, Weight::Semibold, 17.0, TEXT, width, 1);
+            y -= 6.0 + name.size().y;
+            ui.painter().galley(pos2(left, y), name, TEXT);
+        }
+        if room > 200.0 {
+            y -= 32.0;
+            at(ui, Rect::from_min_size(pos2(left, y), vec2(width + 200.0, 22.0)), |ui| meta_line(ui, item, white(0.86)));
+        }
+        let max = vec2(width * 0.85, (room * 0.34).min(160.0).min(y - rect.top() - 18.0).max(20.0));
+        title_art(ui, cx, item, item.headline(), pos2(left, y - 18.0), max, 50.0);
+    }
+
+    fn up_next(&mut self, ui: &mut Ui, cx: &mut Cx, items: &[Item], width: f32) {
+        section_title(ui, "Up Next");
+        ui.add_space(6.0);
+        let picture = CardShape::Wide.height(width);
+        let size = vec2(width, picture + 58.0);
+        let keyboard = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let step = ui.input(|i| i.key_pressed(Key::ArrowRight) as i32 - i.key_pressed(Key::ArrowLeft) as i32);
+        let current = items.iter().position(|i| Some(&i.id) == self.shown.as_ref()).unwrap_or(0);
+        // From here the arrow that was pressed moves on by itself.
+        let jump = (keyboard && step != 0).then_some(current);
+        let mut over = None;
+        strip(ui, "Up Next", items.len(), size, |ui, i| {
+            let item = &items[i];
+            let (space, response) = ui.allocate_exact_size(size, Sense::click());
+            if jump == Some(i) {
+                response.request_focus();
+            }
+            if response.gained_focus() || jump == Some(i) {
+                ui.scroll_to_rect(space.expand2(vec2(margin(ui.ctx().content_rect().width()), 0.0)), None);
+            }
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", item.headline(), item.subtitle())));
+            if response.has_focus() {
+                over = Some((item.id.clone(), true));
+            } else if response.hovered() {
+                over = Some((item.id.clone(), false));
+            }
+            if !ui.is_rect_visible(space) {
+                return;
+            }
+            let on = i == current;
+            let lift = ui.ctx().animate_bool_with_time_and_easing(response.id.with("lift"), on, 0.22, egui::emath::easing::cubic_out);
+            let rest = Rect::from_min_size(space.min, vec2(width, picture));
+            let rect = rest.expand2(rest.size() * 0.03 * lift);
+            ui.painter().add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: black(0.25 + 0.35 * lift) }.as_shape(rect, CARD_RADIUS));
+            ui.painter().rect_filled(rect, CARD_RADIUS, SURFACE);
+            let image = item.wide().or_else(|| item.poster());
+            if !super::widgets::picture(ui, cx, image.as_ref(), rect, CARD_RADIUS, 0.2, 1.0) && image.is_none() {
+                let name = layout(ui, item.headline(), Weight::Semibold, 15.0, DIM, width - 24.0, 3);
+                ui.painter().galley(rect.center() - name.size() / 2.0, name, DIM);
+            }
+            if let Some(progress) = item.progress() {
+                let bar = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 16.0), vec2(rect.width() - 28.0, 4.0));
+                ui.painter().rect_filled(bar.expand(3.0), 5.0, black(0.38));
+                progress_bar(ui.painter(), bar, progress);
+            }
+            ui.painter().rect_stroke(rect, CARD_RADIUS, Stroke::new(1.0 + 2.0 * lift, white(0.10 + 0.88 * lift)), StrokeKind::Outside);
+            let title = layout(ui, item.headline(), Weight::Medium, 14.5, white(0.80 + 0.20 * lift), width, 1);
+            let line = match item.progress() {
+                Some(_) => {
+                    let left = format!("{} left", duration(item.runtime_ms() - item.resume_ms()));
+                    item.episode_code().map_or(left.clone(), |code| format!("{code}, {left}"))
+                }
+                None => item.subtitle(),
+            };
+            let line = layout(ui, &line, Weight::Regular, 13.0, white(0.62), width, 1);
+            let below = rest.bottom() + 14.0;
+            ui.painter().galley(pos2(space.left(), below + title.size().y), line, DIM);
+            ui.painter().galley(pos2(space.left(), below), title, TEXT);
+            if response.clicked() {
+                // Something started goes on; something new is looked at first.
+                let goes_on = item.is("Episode") || item.progress().is_some();
+                cx.actions.push(if goes_on { Action::Play(item.clone(), None) } else { Action::Open(item.clone()) });
+            }
+            response.on_hover_cursor(CursorIcon::PointingHand).context_menu(|ui| item_menu(ui, cx, item));
+        });
+        match over {
+            Some((id, true)) => {
+                self.shown = Some(id);
+                self.resting = None;
+            }
+            Some((id, false)) if Some(&id) != self.shown.as_ref() => match &self.resting {
+                Some((resting, since)) if *resting == id => {
+                    if since.elapsed().as_secs_f32() > REST {
+                        self.shown = Some(id);
+                        self.resting = None;
+                    }
+                    ui.ctx().request_repaint();
+                }
+                _ => {
+                    self.resting = Some((id, Instant::now()));
+                    ui.ctx().request_repaint();
+                }
+            },
+            _ => self.resting = None,
+        }
     }
 }
 
@@ -230,34 +254,51 @@ impl Page for Home {
             }
             return 0.0;
         }
-        let output = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let started = self.started();
-            let bare = started.is_empty() && !self.latest.is_empty() && self.latest.iter_mut().all(|(_, l)| l.get().is_some_and(|l| l.is_empty()));
-            if bare {
-                page_title(ui, "Nothing here yet", "");
-                nothing(ui, "The libraries are empty", "What is added on the server shows up here.");
-                return;
+        let area = ui.max_rect();
+        let waiting = self.resume.get().is_none() || (self.next.get().is_none() && self.next.error().is_none());
+        let items = if waiting { Vec::new() } else { shelf([self.resume.get().map(|v| &*v), self.next.get().map(|v| &*v), self.featured.get().map(|v| &*v)]) };
+        let item = items.iter().find(|i| Some(&i.id) == self.shown.as_ref()).or(items.first()).cloned();
+        self.shown = item.as_ref().map(|i| i.id.clone());
+        let place = ui.scope_id().with("scrolled");
+        let scrolled: f32 = ui.data(|d| d.get_temp(place)).unwrap_or(0.0);
+        self.paint_art(ui, cx, area, item.as_ref(), (scrolled / (area.height() * 0.45)).clamp(0.0, 1.0));
+
+        let output = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if items.is_empty() {
+                if waiting || self.featured.loading() {
+                    spinner(ui, area.center(), 18.0);
+                    ui.add_space(area.height());
+                } else {
+                    ui.add_space(NAV_HEIGHT + 24.0);
+                }
+            } else {
+                // The shelf sits at the bottom of the window, with a glimpse of more below.
+                let width = (area.width() * 0.2).clamp(200.0, 380.0).min(area.height() * 0.36);
+                let shelf = CardShape::Wide.height(width) + 58.0 + 16.0 + 36.0 + 26.0;
+                let (above, _) = ui.allocate_exact_size(vec2(ui.available_width(), (area.height() - shelf).max(260.0)), Sense::hover());
+                if let Some(item) = &item {
+                    let about = Rect::from_min_max(pos2(above.left(), above.top() + NAV_HEIGHT), above.max - vec2(0.0, 26.0));
+                    self.about(ui, cx, about, item);
+                }
+                self.up_next(ui, cx, &items, width);
+                ui.add_space(40.0);
             }
-            let rest = self.top(ui, cx, started);
-            ui.add_space(36.0);
-            shelf(ui, cx, "Also started", Some(&rest), CardShape::Wide, true);
-            let mut shown = false;
-            for i in 0..self.latest.len() {
-                let (library, latest) = &mut self.latest[i];
-                let shows = library.collection_type.as_deref() == Some("tvshows");
+            for (library, latest) in &mut self.latest {
                 let title = format!("New in {}", library.name);
                 let items = latest.get().map(|v| v.as_slice());
-                let shape = if shows { CardShape::Wide } else { items.map_or(CardShape::Poster, CardShape::of) };
-                shelf(ui, cx, &title, items, shape, false);
-                // Between the first shelf and the next, so that not one row of pictures follows the other.
-                if !shown {
-                    shown = true;
-                    self.by_length(ui, cx);
-                }
+                let shape = items.map_or(CardShape::Poster, |i| if i.first().is_some_and(|i| i.is("Episode")) { CardShape::Poster } else { CardShape::of(i) });
+                row(ui, cx, &title, items, shape, false);
             }
-            ui.add_space(12.0);
-            follow_focus(ui);
+            if items.is_empty() && !waiting && self.latest.is_empty() && !cx.libraries.is_empty() {
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, "Nothing here yet", Weight::Medium.font(18.0), DIM);
+            }
+            ui.add_space(30.0);
         });
-        output.state.clamped_offset().y
+        let offset = output.state.clamped_offset().y;
+        ui.data_mut(|d| d.insert_temp(place, offset));
+        if offset != scrolled {
+            ui.ctx().request_repaint();
+        }
+        offset
     }
 }

@@ -6,12 +6,11 @@ Lumen is written in Rust and draws everything itself: no browser inside, so menu
 in the middle of a 4K film.
 
 - **Plays with VLC.** If VLC does not start or shows no picture, Lumen switches to **mpv** by itself. If that fails too,
-  the server converts the video. Only when nothing is left do you get a message, and it says what is wrong and how to
+  your server converts the video. Only when nothing is left do you get a message, and it says what is wrong and how to
   fix it.
 - **Original quality** by default, with HDR10, HLG and Dolby Vision (with an HDR10 base) adapted to your screen.
-- **Resume, next episode, skip intro and credits,** chapters, previews on the time line, choice of sound and subtitles
-  before you press Play, and My List.
-- **Dark** on every page, in any window from 340 × 240 up.
+- **Made for the couch and the desk:** resume, next episode, skip intro and credits, chapters, previews on the time
+  line, subtitles in your language, your own list.
 - **Sign in** with a password or with Quick Connect.
 
 ## Install
@@ -60,7 +59,7 @@ sudo pacman -U lumen-*-x86_64.pkg.tar.zst
 sudo pacman -S --needed mpv
 ```
 
-Fedora leaves some codecs out of its own packages. If a film ends up being converted by the server, get the full
+Fedora leaves some codecs out of its own packages. If a film ends up being converted by your server, get the full
 `vlc-plugins-freeworld` and `ffmpeg` from [RPM Fusion](https://rpmfusion.org/Configuration).
 
 ## Keys in the player
@@ -68,31 +67,18 @@ Fedora leaves some codecs out of its own packages. If a film ends up being conve
 | Key | |
 |---|---|
 | Space, K | Pause |
-| ← → | Skip back, forward |
-| J, L | 30 seconds back, forward |
-| PgUp PgDn | Chapter before, after |
-| N | Next episode |
-| Enter | Skip intro, play next |
+| ← → | Skip back and forward (5 to 30 seconds, see Settings) |
+| J, L | Skip 30 seconds |
 | ↑ ↓, wheel | Volume |
-| M | Sound off, on |
-| S, C | Next subtitles |
-| G, H | Subtitles earlier, later |
-| Shift G, H | Sound earlier, later |
-| [ ] | Slower, faster |
+| M | Sound off |
 | F, double click | Full screen |
-| T | List of subtitles |
-| A | List of sound tracks |
-| E | Episodes |
-| X | Chapters |
-| Q | Quality |
-| R | Speed |
-| I | About this file |
-| O | Keep the controls up |
-| ?, F1 | These keys |
-| Esc | Close menu, then video |
-| Backspace | Close the video |
+| S | Next subtitles |
+| G, H | Subtitles earlier, later |
+| [ ] | Slower, faster |
+| N | Next episode |
+| Esc | Close |
 
-The arrows skip 5 to 30 seconds, as chosen in Settings. Ctrl+F (⌘F) searches from anywhere.
+Ctrl+F (⌘F) searches from anywhere.
 
 ## When something does not work
 

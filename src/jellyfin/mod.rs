@@ -128,16 +128,11 @@ pub struct Filter {
     pub unwatched: bool,
     pub only_4k: bool,
     pub genre: Option<String>,
-    /// "Movie" or "Series", where both are listed.
-    pub kind: Option<&'static str>,
     /// The first year of ten.
     pub decade: Option<i32>,
 }
 
-const LIST_FIELDS: &str = "fields=Overview,Genres,ChildCount&enableImageTypes=Primary,Thumb,Backdrop&imageTypeLimit=1";
-
-/// The same with who made it and who is in it. Heavier, so only for lists that say so.
-const CREDIT_FIELDS: &str = "fields=Overview,Genres,ChildCount,People&enableImageTypes=Primary,Thumb,Backdrop&imageTypeLimit=1";
+const LIST_FIELDS: &str = "fields=Overview,Genres,ChildCount&enableImageTypes=Primary,Thumb,Backdrop,Logo&imageTypeLimit=1";
 
 /// A connection to one server, signed in once `token` is set. Cheap to clone.
 #[derive(Clone)]
@@ -272,15 +267,17 @@ impl Client {
         self.get(&format!("Items/Latest?userId={}&parentId={library}&limit=20&{LIST_FIELDS}", self.user_id))
     }
 
-    /// Some films that were not watched yet, with who directed them.
-    pub fn unseen_films(&self) -> Result<Vec<Item>> {
-        self.list(&format!("Items?userId={}&recursive=true&includeItemTypes=Movie&filters=IsUnplayed&sortBy=Random&limit=60&{CREDIT_FIELDS}", self.user_id))
+    /// Candidates for the big picture on the home page.
+    pub fn featured(&self) -> Result<Vec<Item>> {
+        self.list(&format!(
+            "Items?userId={}&recursive=true&includeItemTypes=Movie,Series&filters=IsUnplayed&imageTypes=Backdrop&sortBy=Random&limit=6&{LIST_FIELDS}",
+            self.user_id
+        ))
     }
 
     /// One page of what a library, collection or folder holds.
-    pub fn children(&self, parent: &Item, filter: &Filter, start: usize, limit: usize, credits: bool) -> Result<ItemList> {
-        let fields = if credits { CREDIT_FIELDS } else { LIST_FIELDS };
-        self.get(&format!("{}&startIndex={start}&limit={limit}&{fields}", self.children_query(parent, filter)))
+    pub fn children(&self, parent: &Item, filter: &Filter, start: usize, limit: usize) -> Result<ItemList> {
+        self.get(&format!("{}&startIndex={start}&limit={limit}&{LIST_FIELDS}", self.children_query(parent, filter)))
     }
 
     /// How many come before the first name with this letter.
@@ -293,19 +290,16 @@ impl Client {
     pub fn any_child(&self, parent: &Item, filter: &Filter) -> Result<Option<Item>> {
         let total = self.get::<ItemList>(&format!("{}&limit=0", self.children_query(parent, filter)))?.total_record_count;
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_nanos() as usize / 1000);
-        Ok(self.children(parent, filter, seed % total.max(1), 1, false)?.items.into_iter().next())
+        Ok(self.children(parent, filter, seed % total.max(1), 1)?.items.into_iter().next())
     }
 
     fn children_query(&self, parent: &Item, filter: &Filter) -> String {
         let sort = filter.sort.query(filter.reverse);
-        let mut query = format!("Items?userId={}", self.user_id);
         if parent.is("Genre") {
-            query += &format!("&genres={}", encode(&parent.name));
-        } else {
-            query += &format!("&parentId={}", parent.id);
+            return format!("Items?userId={}&recursive=true&includeItemTypes=Movie,Series&genres={}&sortBy={sort}", self.user_id, encode(&parent.name));
         }
+        let mut query = format!("Items?userId={}&parentId={}", self.user_id, parent.id);
         match library_kinds(parent) {
-            _ if parent.is("Genre") => query += &format!("&recursive=true&includeItemTypes={}&sortBy={sort}", filter.kind.unwrap_or("Movie,Series")),
             Some(kinds) => query += &format!("&recursive=true&includeItemTypes={kinds}&sortBy={sort}"),
             None if parent.is("MusicAlbum") => query += "&sortBy=ParentIndexNumber,IndexNumber,SortName",
             None => query += &format!("&sortBy={sort}"),
@@ -340,10 +334,6 @@ impl Client {
         self.list(&format!("Items?userId={}&searchTerm={}&recursive=true&includeItemTypes={kinds}&limit={limit}&{LIST_FIELDS}", self.user_id, encode(term)))
     }
 
-    pub fn search_people(&self, term: &str) -> Result<Vec<Item>> {
-        self.list(&format!("Persons?userId={}&searchTerm={}&limit=12&enableImageTypes=Primary", self.user_id, encode(term)))
-    }
-
     pub fn favorites(&self, kinds: &str) -> Result<Vec<Item>> {
         self.list(&format!(
             "Items?userId={}&filters=IsFavorite&recursive=true&includeItemTypes={kinds}&sortBy=SortName&limit=200&{LIST_FIELDS}",
@@ -353,7 +343,7 @@ impl Client {
 
     pub fn person_items(&self, person: &str) -> Result<Vec<Item>> {
         self.list(&format!(
-            "Items?userId={}&personIds={person}&recursive=true&includeItemTypes=Movie,Series&sortBy=PremiereDate&sortOrder=Descending&limit=100&{CREDIT_FIELDS}",
+            "Items?userId={}&personIds={person}&recursive=true&includeItemTypes=Movie,Series&sortBy=PremiereDate&sortOrder=Descending&limit=100&{LIST_FIELDS}",
             self.user_id
         ))
     }

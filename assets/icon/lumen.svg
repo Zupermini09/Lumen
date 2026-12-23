@@ -1,5 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-<!-- A lit screen in a dark hall; what is left of the hall is an L. -->
-<path fill="#b21422" d="M0 0h100v100H0z"/>
-<path fill="#fff6ee" d="M32 0h68v65H32z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26262a"/><stop offset="1" stop-color="#0c0c0e"/></linearGradient>
+<linearGradient id="l" x1="330" y1="512" x2="760" y2="512" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ff9a2e"/><stop offset=".55" stop-color="#ffc66b"/><stop offset="1" stop-color="#fff6e3"/></linearGradient>
+<radialGradient id="g" cx="560" cy="512" r="420" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffb14a" stop-opacity=".34"/><stop offset="1" stop-color="#ffb14a" stop-opacity="0"/></radialGradient>
+<clipPath id="c"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+</defs>
+<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#b)"/>
+<g clip-path="url(#c)"><rect width="1024" height="1024" fill="url(#g)"/></g>
+<path d="M392 346 L392 678 Q392 742 448 710 L716 556 Q766 512 716 468 L448 314 Q392 282 392 346 Z" fill="url(#l)"/>
+<rect x="101.500" y="101.500" width="821" height="821" rx="184.500" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="3"/>
 </svg>

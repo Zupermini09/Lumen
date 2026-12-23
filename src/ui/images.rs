@@ -19,6 +19,9 @@ pub fn width_step(pixels: f32) -> u32 {
     WIDTHS.into_iter().find(|w| *w as f32 >= pixels * 0.92).unwrap_or(3840)
 }
 
+/// Sets the key of a blurred picture apart from the sharp one.
+const SOFT: u64 = 0x5af7_5af7_5af7_5af7;
+
 enum State {
     Waiting,
     Ready { texture: TextureHandle, since: Instant },
@@ -34,6 +37,7 @@ struct Entry {
 struct Job {
     key: u64,
     url: String,
+    soft: bool,
 }
 
 #[derive(Default)]
@@ -68,7 +72,16 @@ impl Images {
 
     /// The picture and how long it has been there (for fading in). None while it is on its way, or does not exist.
     pub fn get(&self, url: &str) -> Option<(TextureHandle, f32)> {
-        let key = key(url);
+        self.find(url, false)
+    }
+
+    /// The same picture out of focus, for what lies behind glass.
+    pub fn soft(&self, url: &str) -> Option<(TextureHandle, f32)> {
+        self.find(url, true)
+    }
+
+    fn find(&self, url: &str, soft: bool) -> Option<(TextureHandle, f32)> {
+        let key = if soft { key(url) ^ SOFT } else { key(url) };
         let now = Instant::now();
         let mut entries = self.shared.entries.lock().unwrap();
         let entry = entries.get_mut(&key);
@@ -83,7 +96,7 @@ impl Images {
         }
         entries.insert(key, Entry { state: State::Waiting, used: now });
         drop(entries);
-        self.shared.queue.lock().unwrap().jobs.push(Job { key, url: url.into() });
+        self.shared.queue.lock().unwrap().jobs.push(Job { key, url: url.into(), soft });
         self.shared.wake.notify_one();
         None
     }
@@ -120,6 +133,11 @@ impl Images {
             total -= bytes;
         }
     }
+
+    /// There is no such picture.
+    pub fn failed(&self, url: &str) -> bool {
+        matches!(self.shared.entries.lock().unwrap().get(&key(url)), Some(Entry { state: State::Missing(_), .. }))
+    }
 }
 
 impl Drop for Images {
@@ -150,8 +168,8 @@ fn worker(shared: &Shared, folder: &std::path::Path, agent: &ureq::Agent, ctx: &
                 queue = shared.wake.wait(queue).unwrap();
             }
         };
-        let file = folder.join(format!("{:016x}", job.key));
-        let state = match load(&file, &job.url, agent) {
+        let file = folder.join(format!("{:016x}", if job.soft { job.key ^ SOFT } else { job.key }));
+        let state = match load(&file, &job.url, job.soft, agent) {
             Some(image) => State::Ready { texture: ctx.load_texture("picture", image, TextureOptions::LINEAR), since: Instant::now() },
             None => State::Missing(Instant::now()),
         };
@@ -162,7 +180,8 @@ fn worker(shared: &Shared, folder: &std::path::Path, agent: &ureq::Agent, ctx: &
     }
 }
 
-fn load(file: &std::path::Path, url: &str, agent: &ureq::Agent) -> Option<ColorImage> {
+fn load(file: &std::path::Path, url: &str, soft: bool, agent: &ureq::Agent) -> Option<ColorImage> {
+    let decode = if soft { blurred } else { decode };
     if let Some(image) = fs::read(file).ok().and_then(|bytes| decode(&bytes)) {
         return Some(image);
     }
@@ -184,6 +203,14 @@ pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
     } else {
         ColorImage::from_rgb(size, image.to_rgb8().as_raw())
     })
+}
+
+/// Small is enough: there is nothing sharp left in it.
+fn blurred(bytes: &[u8]) -> Option<ColorImage> {
+    let small = image::load_from_memory(bytes).ok()?.thumbnail(192, 192).to_rgb8();
+    let soft = image::imageops::blur(&small, 7.0);
+    let size = [soft.width() as usize, soft.height() as usize];
+    Some(ColorImage::from_rgb(size, soft.as_raw()))
 }
 
 fn trim_disk(folder: &std::path::Path) {

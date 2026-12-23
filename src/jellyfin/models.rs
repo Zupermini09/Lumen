@@ -79,9 +79,6 @@ pub struct Chapter {
     pub start_position_ticks: i64,
 }
 
-/// What stands between two facts in a line: space.
-pub const APART: &str = "   ";
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Item {
@@ -99,7 +96,6 @@ pub struct Item {
     pub end_date: Option<String>,
     pub status: Option<String>,
     pub premiere_date: Option<String>,
-    pub production_locations: Vec<String>,
     pub official_rating: Option<String>,
     pub community_rating: Option<f64>,
     pub critic_rating: Option<f64>,
@@ -118,6 +114,8 @@ pub struct Item {
     pub backdrop_image_tags: Vec<String>,
     pub parent_backdrop_item_id: Option<String>,
     pub parent_backdrop_image_tags: Vec<String>,
+    pub parent_logo_item_id: Option<String>,
+    pub parent_logo_image_tag: Option<String>,
     pub parent_thumb_item_id: Option<String>,
     pub parent_thumb_image_tag: Option<String>,
     pub series_primary_image_tag: Option<String>,
@@ -157,15 +155,6 @@ impl Item {
     /// Can be handed to the player as it is.
     pub fn playable(&self) -> bool {
         !self.is_folder && matches!(self.media_type.as_deref(), Some("Video" | "Audio"))
-    }
-
-    pub fn directors(&self) -> impl Iterator<Item = &Person> {
-        self.people.iter().filter(|p| p.kind.as_deref() == Some("Director"))
-    }
-
-    /// "Joel Coen and Ethan Coen".
-    pub fn directed_by(&self) -> String {
-        self.directors().take(2).map(|p| p.name.as_str()).collect::<Vec<_>>().join(" and ")
     }
 
     pub fn runtime_ms(&self) -> i64 {
@@ -213,7 +202,7 @@ impl Item {
     pub fn subtitle(&self) -> String {
         match self.kind.as_str() {
             "Episode" => match self.episode_code() {
-                Some(code) => format!("{code}{APART}{}", self.name),
+                Some(code) => format!("{code}, {}", self.name),
                 None => self.name.clone(),
             },
             "Audio" | "MusicAlbum" => self.album_artist.clone().unwrap_or_default(),
@@ -261,6 +250,10 @@ impl Item {
             return Some(ImageRef::new(&self.id, "Backdrop", tag));
         }
         Some(ImageRef::new(self.parent_backdrop_item_id.as_ref()?, "Backdrop", self.parent_backdrop_image_tags.first()?))
+    }
+
+    pub fn logo(&self) -> Option<ImageRef> {
+        self.own("Logo").or_else(|| Some(ImageRef::new(self.parent_logo_item_id.as_ref()?, "Logo", self.parent_logo_image_tag.as_ref()?)))
     }
 
     fn own(&self, kind: &'static str) -> Option<ImageRef> {
@@ -412,7 +405,7 @@ impl Stream {
             parts.push("Separate file".into());
         }
         parts.retain(|p| !p.is_empty());
-        parts.join(APART)
+        parts.join(" · ")
     }
 
     /// "4K", "1080p" ... by width, so that wide films without black bars still count as what they are.
@@ -454,7 +447,7 @@ impl MediaSource {
         tracks.iter().enumerate().map(|(i, t)| Track { name: name(i, t), ..t.clone() }).collect()
     }
 
-    /// "4K   Dolby Vision   62 GB"
+    /// "4K · Dolby Vision · 62 GB"
     pub fn summary(&self) -> String {
         let video = self.video();
         let mut parts: Vec<String> = [video.and_then(Stream::resolution), video.and_then(Stream::dynamic_range)].into_iter().flatten().map(str::to_owned).collect();
@@ -462,7 +455,7 @@ impl MediaSource {
             let size = size as f64 / 1e9;
             parts.push(if size < 10.0 { format!("{size:.1} GB") } else { format!("{size:.0} GB") });
         }
-        parts.join(APART)
+        parts.join(" · ")
     }
 
     pub fn video(&self) -> Option<&Stream> {
@@ -522,7 +515,7 @@ mod tests {
         let texts: Vec<String> = source.tracks("Audio").into_iter().map(|t| format!("{}: {}", t.name, t.detail)).collect();
         assert_eq!(
             texts,
-            ["Danish: Dolby Digital 5.1   Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
+            ["Danish: Dolby Digital 5.1 · Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
         );
         let subtitle = |index, title: &str| Stream { index, kind: "Subtitle".into(), display_title: Some(title.into()), codec: Some("subrip".into()), ..Default::default() };
         let twice = MediaSource { media_streams: vec![subtitle(1, "Spanish - SUBRIP"), subtitle(2, "Danish - SUBRIP"), subtitle(3, "Spanish - SUBRIP")], ..Default::default() };
@@ -537,7 +530,7 @@ mod tests {
                 "RunTimeTicks":600000000,"UserData":{"PlaybackPositionTicks":300000000}}"#,
         )
         .unwrap();
-        assert_eq!(item.subtitle(), "S3 E1-2   Pilot");
+        assert_eq!(item.subtitle(), "S3 E1-2, Pilot");
         assert_eq!(item.headline(), "Show");
         assert_eq!(item.progress(), Some(0.5));
         assert_eq!(item.resume_ms(), 30_000);
