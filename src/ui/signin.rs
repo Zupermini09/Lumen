@@ -320,21 +320,25 @@ impl SignIn {
         let Some(found) = &self.found else { return ui.cursor().top() };
         let (users, client) = (found.users.clone(), found.client.clone());
         let small = ui.ctx().content_rect().height() < 700.0;
-        let around: f32 = if small { 80.0 } else { 104.0 };
-        let tile = vec2(around + if small { 44.0 } else { 34.0 }, around + 62.0);
         let start = ui.cursor().top();
         centered(ui, found.name(), Weight::Bold, 32.0, TEXT, 600.0, 1);
-        ui.add_space(38.0);
+        ui.add_space(if small { 36.0 } else { 38.0 });
         let above = ui.cursor().top() - start;
-        // Even lines: six people are three and three, not five and one.
-        let fits = ((ui.available_width() / tile.x) as usize).clamp(1, 6);
-        let lines = users.len().div_ceil(fits).max(1);
-        let columns = users.len().div_ceil(lines);
         // Room for faces that grow and rings around them, which would be cut off at the edge.
         const RING: f32 = 12.0;
-        let full = lines as f32 * tile.y - 28.0 + RING * 2.0;
-        let screen = ui.ctx().content_rect().height() - NAV_HEIGHT - 90.0;
-        let height = full.min((screen - above).max(tile.y));
+        let screen = ui.ctx().content_rect().height() - NAV_HEIGHT - 90.0 - above;
+        // Even lines: six people are three and three, not five and one.
+        let wide = ui.available_width();
+        let arrange = |around: f32, gap: f32| {
+            let tile = vec2(around + gap, around + 62.0);
+            let fits = ((wide / tile.x) as usize).clamp(1, 6);
+            let lines = users.len().div_ceil(fits).max(1);
+            (around, tile, users.len().div_ceil(lines), lines as f32 * tile.y - 28.0 + RING * 2.0)
+        };
+        // As large as they can be with everybody in view.
+        let sizes = [(104.0, 34.0), (80.0, 44.0), (64.0, 34.0), (52.0, 18.0)].map(|(around, gap)| arrange(around, gap));
+        let (around, tile, columns, full) = *sizes.iter().skip(small as usize).find(|s| s.3 <= screen).unwrap_or(&sizes[3]);
+        let height = full.min(screen.max(tile.y));
         let middle = ui.max_rect().center().x;
         let width = columns as f32 * tile.x;
         let place = Rect::from_min_size(pos2(middle - width / 2.0, ui.cursor().top() - RING), vec2(width, height));
@@ -367,7 +371,7 @@ impl SignIn {
                     if response.has_focus() {
                         ui.painter().circle_stroke(face.center(), face.width() / 2.0 + 3.0, Stroke::new(2.0, TEXT));
                     }
-                    let galley = layout(ui, &user.name, Weight::Medium, 15.0, white(0.84 + 0.16 * lift), tile.x - 8.0, 1);
+                    let galley = layout(ui, &user.name, Weight::Medium, if around < 64.0 { 12.5 } else { 15.0 }, white(0.84 + 0.16 * lift), tile.x - 8.0, 1);
                     ui.painter().galley(pos2(face.center().x - galley.size().x / 2.0, corner.y + around + 14.0), galley, TEXT);
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !busy {
                         picked = Some(Some(user.clone()));
