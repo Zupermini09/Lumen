@@ -1,6 +1,6 @@
 //! The page of a film, a show or an episode. They answer different questions, so they are laid out differently.
 
-use eframe::egui::{self, Align2, CursorIcon, Rect, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, CursorIcon, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::home::ends;
@@ -88,20 +88,14 @@ impl Details {
     fn top(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let item = self.item.clone();
         let page = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 10.0));
-        let place = opening(page, ui.ctx().content_rect().height());
+        // An episode has a picture of its own.
+        let image = if item.is("Episode") { item.wide() } else { item.backdrop().or_else(|| item.wide()) }.or_else(|| item.poster());
+        let place = opening_with(ui, page, image.is_some() || self.full.loading());
         let next_to = place.words.right() <= place.picture.left();
         ui.painter().rect_filled(place.picture, 0.0, SURFACE);
-        // An episode has a picture of its own.
-        let image = if item.is("Episode") { item.wide() } else { item.backdrop().or_else(|| item.wide()) };
-        match image.or_else(|| item.poster()) {
-            Some(image) => backdrop(ui, cx, place.picture, Some(&image), 1.0),
-            None if self.full.loading() => {}
-            None => {
-                ui.painter().rect_filled(place.picture, 0.0, SURFACE_HIGH);
-            }
-        }
-
+        backdrop(ui, cx, place.picture, image.as_ref(), 1.0);
         let id = item.id.clone();
+        let text = item.overview.clone().filter(|t| item.is("Series") && !t.is_empty());
         let bottom = beside(ui, &place, &id, |ui| {
             if item.is("Episode")
                 && let Some(series) = &item.series_id
@@ -111,7 +105,7 @@ impl Details {
                 }
                 ui.add_space(6.0);
             }
-            let name = headline(ui, &item.name, TEXT, place.words.width(), if next_to { place.picture.height() * 0.42 } else { 130.0 });
+            let name = headline(ui, &item.name, TEXT, place.words.width(), if next_to { place.picture.height() * 0.42 } else { 150.0 });
             let (rect, response) = ui.allocate_exact_size(name.size(), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &item.name));
             ui.painter().galley(rect.min, name, TEXT);
@@ -139,7 +133,7 @@ impl Details {
                 if !line.is_empty() {
                     label(ui, &line, Weight::Medium, 15.5, DIM, 1);
                 }
-                if let Some(text) = item.overview.as_deref().filter(|t| !t.is_empty()) {
+                if next_to && let Some(text) = &text {
                     ui.add_space(10.0);
                     reading(ui, text, 4, &mut self.more);
                 }
@@ -171,6 +165,12 @@ impl Details {
             if !item.media_sources.is_empty() {
                 ui.add_space(12.0);
                 tracks(ui, cx, &item);
+            }
+            // In a small window the button comes first, or it would be out of sight.
+            if !next_to && let Some(text) = &text {
+                ui.add_space(16.0);
+                ui.set_max_width(ui.available_width().min(620.0));
+                reading(ui, text, 4, &mut self.more);
             }
         });
         ui.add_space(bottom - page.top());
@@ -315,6 +315,10 @@ impl Details {
                     let name = layout(ui, &season.name, Weight::Semibold, 19.0, color, room, 1);
                     ui.painter().galley(pos2(rect.left(), rect.center().y - name.size().y / 2.0), name, color);
                     focus_ring(ui, &response, rect, 0.0);
+                    let response = match to_watch(season) {
+                        Some(count) => response.on_hover_text(count),
+                        None => response,
+                    };
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         chosen = Some(season.id.clone());
                     }
@@ -499,7 +503,9 @@ fn tracks(ui: &mut Ui, cx: &mut Cx, item: &Item) {
     let sounds = source.tracks("Audio");
     if let Some(sound) = sounds.iter().find(|t| Some(t.index) == audio).or(sounds.first()) {
         let format = source.streams("Audio").find(|s| s.index == sound.index).map(|s| s.format()).unwrap_or_default();
-        let text = format!("{} {format}", sound.name);
+        // Some names already say what it is coded in.
+        let known = format.split(' ').any(|word| word.len() > 2 && sound.name.contains(word));
+        let text = if known { sound.name.clone() } else { format!("{} {format}", sound.name) };
         line(ui, "Sound", &mut |ui| {
             if sounds.len() == 1 {
                 plain(ui, &text);

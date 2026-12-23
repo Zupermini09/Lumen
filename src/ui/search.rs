@@ -54,7 +54,7 @@ impl Search {
         let side = margin(ui.available_width());
         let columns = (((ui.available_width() - side * 2.0) / 250.0) as usize).clamp(1, 5);
         let lines = genres.len().div_ceil(columns);
-        places(ui, lines * columns, columns, 44.0, vec2(28.0, 0.0), |ui, i, place| {
+        places(ui, "genres", lines * columns, columns, 44.0, vec2(28.0, 0.0), |ui, i, place| {
             // Down first, as in an index.
             let Some(genre) = genres.get(i % columns * lines + i / columns) else { return };
             let (rect, response) = ui.allocate_exact_size(place.size(), Sense::click());
@@ -183,17 +183,17 @@ impl Page for Search {
                 cx.actions.push(Action::Open(item.clone()));
             }
             if !found.titles.is_empty() {
-                places(ui, found.titles.len(), columns, 132.0, vec2(28.0, 16.0), |ui, i, place| {
+                places(ui, "titles", found.titles.len(), columns, 132.0, vec2(28.0, 16.0), |ui, i, place| {
                     let item = &found.titles[i];
                     let mut entry = Entry::new(item, vec2(88.0, 132.0));
-                    entry.second = facts([kind(item).into(), item.years(), runtime(item)]);
+                    entry.second = facts([kind(item).into(), if item.is("BoxSet") { String::new() } else { item.years() }, runtime(item)]);
                     entry.text = item.overview.clone().unwrap_or_default();
                     lead(&entry.show_item(ui, cx, place, item, false));
                 });
             }
             if !found.people.is_empty() {
                 heading(ui, "People");
-                places(ui, found.people.len(), columns + 1, 70.0, vec2(16.0, 10.0), |ui, i, place| {
+                places(ui, "people", found.people.len(), columns + 1, 70.0, vec2(16.0, 10.0), |ui, i, place| {
                     let person = &found.people[i];
                     let mut entry = Entry::new(person, vec2(56.0, 70.0));
                     entry.person = true;

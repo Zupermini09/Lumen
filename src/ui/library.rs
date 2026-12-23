@@ -35,6 +35,18 @@ pub fn column<R>(ui: &mut Ui, left: f32, width: f32, add: impl FnOnce(&mut Ui) -
     (child.min_rect().bottom() - top, result)
 }
 
+/// Like `opening`, but a title without any picture gets the whole width for its words instead of an empty block.
+pub fn opening_with(ui: &Ui, page: Rect, picture: bool) -> Opening {
+    let place = opening(page, ui.ctx().content_rect().height());
+    if picture {
+        return place;
+    }
+    let side = margin(page.width());
+    let top = page.top() + NAV_HEIGHT;
+    let words = Rect::from_min_max(pos2(page.left() + side, top + 28.0), pos2(page.right() - side, top + 400.0));
+    Opening { picture: Rect::from_min_size(pos2(page.left(), top), vec2(page.width(), 0.0)), words }
+}
+
 /// Words that stand on the lower edge of the picture next to them, or go below it. How high they are is known from the
 /// last time. Returns where the picture and the words are both over.
 pub fn beside(ui: &mut Ui, place: &Opening, salt: &str, add: impl FnOnce(&mut Ui)) -> f32 {
@@ -56,7 +68,7 @@ pub fn beside(ui: &mut Ui, place: &Opening, salt: &str, add: impl FnOnce(&mut Ui
 
 /// Equal places in lines and columns between the margins. Only those in sight are drawn, and one line more on either side
 /// for the keyboard to go to.
-pub fn places(ui: &mut Ui, count: usize, columns: usize, height: f32, gap: Vec2, mut add: impl FnMut(&mut Ui, usize, Rect)) {
+pub fn places(ui: &mut Ui, salt: &str, count: usize, columns: usize, height: f32, gap: Vec2, mut add: impl FnMut(&mut Ui, usize, Rect)) {
     let side = margin(ui.available_width());
     let width = (ui.available_width() - side * 2.0 - gap.x * (columns - 1) as f32) / columns as f32;
     let lines = count.div_ceil(columns);
@@ -68,7 +80,7 @@ pub fn places(ui: &mut Ui, count: usize, columns: usize, height: f32, gap: Vec2,
     for index in from * columns..(to * columns).min(count) {
         let corner = pos2(area.left() + side + (index % columns) as f32 * (width + gap.x), area.top() + (index / columns) as f32 * step);
         let place = Rect::from_min_size(corner, vec2(width, height));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("place", index)));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt((salt, index)));
         add(&mut child, index, place);
     }
 }
@@ -110,9 +122,9 @@ fn measure(shape: CardShape, page: f32, count: usize) -> (usize, f32) {
 }
 
 /// Cards in as many columns as fit.
-pub fn grid(ui: &mut Ui, shape: CardShape, count: usize, mut add: impl FnMut(&mut Ui, usize, f32)) {
+pub fn grid(ui: &mut Ui, salt: &str, shape: CardShape, count: usize, mut add: impl FnMut(&mut Ui, usize, f32)) {
     let (columns, width) = measure(shape, ui.available_width(), count);
-    places(ui, count, columns, card_size(shape, width).y, vec2(CARD_GAP, 16.0), |ui, i, _| add(ui, i, width));
+    places(ui, salt, count, columns, card_size(shape, width).y, vec2(CARD_GAP, 16.0), |ui, i, _| add(ui, i, width));
 }
 
 /// One line of cards with its name above, cut to what fits instead of running out of the window. A word opens the rest.
@@ -146,7 +158,7 @@ pub fn shelf(ui: &mut Ui, cx: &mut Cx, title: &str, items: Option<&[Item]>, shap
         });
     });
     ui.add_space(8.0);
-    places(ui, shown, columns, card_size(shape, width).y, vec2(CARD_GAP, 12.0), |ui, i, _| match items {
+    places(ui, title, shown, columns, card_size(shape, width).y, vec2(CARD_GAP, 12.0), |ui, i, _| match items {
         Some(items) => show_card(ui, cx, &items[i], shape, width, plays),
         None => empty_card(ui, shape, width),
     });
@@ -549,7 +561,7 @@ impl Library {
     fn set(&mut self, ui: &mut Ui, cx: &mut Cx, count: usize) {
         let page = ui.available_width();
         let columns = if page >= 1000.0 { 2 } else { 1 };
-        places(ui, count, columns, 156.0, vec2(28.0, 20.0), |ui, i, place| {
+        places(ui, "set", count, columns, 156.0, vec2(28.0, 20.0), |ui, i, place| {
             let Some(item) = self.item(cx, i) else {
                 ui.painter().rect_filled(Rect::from_min_size(place.min, vec2(104.0, 156.0)), 0.0, SURFACE);
                 return;
@@ -563,7 +575,7 @@ impl Library {
 
     fn table(&mut self, ui: &mut Ui, cx: &mut Cx, count: usize) {
         let page = ui.available_width();
-        places(ui, count, 1, 60.0, vec2(0.0, 4.0), |ui, i, place| {
+        places(ui, "table", count, 1, 60.0, vec2(0.0, 4.0), |ui, i, place| {
             let Some(item) = self.item(cx, i) else {
                 ui.painter().rect_filled(Rect::from_min_size(place.min, vec2(40.0, 60.0)), 0.0, SURFACE);
                 return;
@@ -652,7 +664,7 @@ impl Page for Library {
                 self.table(ui, cx, count);
             } else {
                 let by = self.filter.sort;
-                grid(ui, shape, count, |ui, i, width| match self.item(cx, i) {
+                grid(ui, "library", shape, count, |ui, i, width| match self.item(cx, i) {
                     Some(mut item) => {
                         // What the list is sorted by is worth seeing.
                         item.note = match by {
@@ -729,7 +741,7 @@ impl Page for MyList {
                 if mixed {
                     heading(ui, "Movies");
                 }
-                grid(ui, CardShape::Poster, films.len(), |ui, i, width| {
+                grid(ui, "films", CardShape::Poster, films.len(), |ui, i, width| {
                     let mut item = films[i].clone();
                     item.note = Some(runtime(&item)).filter(|r| !r.is_empty());
                     show_card(ui, cx, &item, CardShape::Poster, width, false);
@@ -740,7 +752,7 @@ impl Page for MyList {
                 if mixed {
                     heading(ui, "Shows");
                 }
-                grid(ui, CardShape::Wide, shows.len(), |ui, i, width| show_card(ui, cx, &shows[i], CardShape::Wide, width, false));
+                grid(ui, "shows", CardShape::Wide, shows.len(), |ui, i, width| show_card(ui, cx, &shows[i], CardShape::Wide, width, false));
                 ui.add_space(20.0);
             }
             if !episodes.is_empty() {
@@ -759,7 +771,7 @@ impl Page for MyList {
 /// Episodes of different shows: a click plays them.
 pub fn episode_entries(ui: &mut Ui, cx: &mut Cx, episodes: &[Item]) {
     let columns = if ui.available_width() >= 1000.0 { 2 } else { 1 };
-    places(ui, episodes.len(), columns, 90.0, vec2(28.0, 12.0), |ui, i, place| {
+    places(ui, "episodes", episodes.len(), columns, 90.0, vec2(28.0, 12.0), |ui, i, place| {
         let mut entry = Entry::new(&episodes[i], vec2(160.0, 90.0));
         entry.columns = vec![(90.0, runtime(&episodes[i]))];
         entry.show_item(ui, cx, place, &episodes[i], true);
@@ -868,7 +880,7 @@ impl Page for People {
             }
             // By year, and what they did in each: that is what a list of somebody's work is for.
             let columns = if ui.available_width() >= 1000.0 { 2 } else { 1 };
-            places(ui, items.len(), columns, 108.0, vec2(28.0, 16.0), |ui, i, place| {
+            places(ui, "works", items.len(), columns, 108.0, vec2(28.0, 16.0), |ui, i, place| {
                 let item = &items[i];
                 let mut entry = Entry::new(item, vec2(72.0, 108.0));
                 let mut parts: Vec<String> = Vec::new();

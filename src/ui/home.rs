@@ -56,22 +56,25 @@ impl Home {
             started.extend(self.latest.iter_mut().find_map(|(_, l)| l.get().and_then(|l| l.first().cloned())));
         }
         let page = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 10.0));
-        let place = opening(page, ui.ctx().content_rect().height());
+        let Some(lead) = started.first().cloned() else {
+            let place = opening_with(ui, page, true);
+            if self.resume.loading() || self.latest.iter().any(|(_, l)| l.loading()) || cx.libraries.is_empty() {
+                ui.painter().rect_filled(place.picture, 0.0, SURFACE);
+                waiting(ui, Rect::from_min_size(place.words.min, vec2(120.0, 4.0)), SURFACE_HIGH, TEXT);
+            }
+            ui.add_space(place.picture.bottom() - page.top());
+            return Vec::new();
+        };
+        let art = |item: &Item| item.backdrop().or_else(|| item.wide()).or_else(|| item.poster());
+        let place = opening_with(ui, page, started.iter().any(|i| art(i).is_some()));
         let mut words = place.words;
         let next_to = words.right() <= place.picture.left();
         if next_to {
             words.max.y = place.picture.bottom();
         }
         ui.painter().rect_filled(place.picture, 0.0, SURFACE);
-        let Some(lead) = started.first().cloned() else {
-            if self.resume.loading() || self.latest.iter().any(|(_, l)| l.loading()) || cx.libraries.is_empty() {
-                waiting(ui, Rect::from_min_size(words.min, vec2(120.0, 4.0)), SURFACE_HIGH, TEXT);
-                ui.add_space(place.picture.bottom() - page.top());
-            }
-            return Vec::new();
-        };
         let up = self.pointed.as_ref().and_then(|id| started.iter().find(|i| i.id == *id)).unwrap_or(&lead);
-        backdrop(ui, cx, place.picture, up.backdrop().or_else(|| up.wide()).or_else(|| up.poster()).as_ref(), 1.0);
+        backdrop(ui, cx, place.picture, art(up).as_ref(), 1.0);
         let on_picture = ui.interact(place.picture, ui.scope_id().with("picture"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
         on_picture.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Details of {}", lead.headline())));
         if on_picture.clicked() {
