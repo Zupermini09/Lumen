@@ -691,6 +691,14 @@ impl Session {
         }
     }
 
+    /// Until the first picture: which player opens it, and whether the server converts it on the way.
+    pub fn opening(&self) -> Option<(EngineKind, bool)> {
+        match &self.stage {
+            Stage::Running(run) if run.started.is_none() => Some((run.opened.step.engine, run.opened.plan.converted)),
+            _ => None,
+        }
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }
