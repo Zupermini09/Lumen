@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{ApiError, Client, MediaSource, PlaybackInfo, Result, Segment, Segments, Stream, TICKS_PER_MS, encode};
-use crate::player::{Transfer, VideoHint};
+use crate::video::{Transfer, VideoHint};
 
 /// Sent for "no limit": without one the server assumes a low default and refuses to send large files as they are.
 const UNLIMITED: i64 = 1_000_000_000;

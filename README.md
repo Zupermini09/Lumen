@@ -125,6 +125,8 @@ cargo run --release
 `packaging/linux/build.sh`, `packaging/macos/build.sh` and `packaging/windows/build.ps1` make the finished packages in
 `dist/`.
 
+The part that talks to the server is a crate of its own, in `core/`, so that apps for other systems can share it.
+
 ## Licence
 
 [GPL-3.0](LICENSE). VLC and mpv belong to their makers. Lumen is not part of the Jellyfin project.

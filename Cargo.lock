@@ -2086,10 +2086,21 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "log",
+ "lumen-core",
  "serde",
  "serde_json",
  "ureq",
  "winresource",
+]
+
+[[package]]
+name = "lumen-core"
+version = "0.3.1"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

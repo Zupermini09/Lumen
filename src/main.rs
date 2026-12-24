@@ -2,12 +2,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
-mod jellyfin;
 mod logging;
 mod player;
 mod probe;
 mod session;
 mod ui;
+
+use lumen_core::jellyfin;
 
 fn main() {
     logging::start();

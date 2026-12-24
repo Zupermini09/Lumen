@@ -1,23 +1,42 @@
-[package]
-name = "lumen"
+[workspace]
+members = ["core"]
+# So that plain `cargo test` and `cargo clippy` look at the core too.
+default-members = [".", "core"]
+
+# The packaging scripts read the version from here.
+[workspace.package]
 version = "0.3.1"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "A fast, native desktop client for Jellyfin, powered by VLC"
 repository = "https://github.com/Zupermini09/Lumen"
 
+[workspace.dependencies]
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["platform-verifier"] }
+
+[package]
+name = "lumen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A fast, native desktop client for Jellyfin, powered by VLC"
+
 [dependencies]
+lumen-core = { path = "core" }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "system_fonts", "persistence", "wgpu", "wayland", "x11"] }
 egui-wgpu = "0.38"
 bytemuck = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.9"
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-ureq = { version = "3", features = ["json", "platform-verifier"] }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
 keepawake = "0.6"
-log = "0.4"
+log.workspace = true
 dirs = "6"
 egui-phosphor = { version = "0.15", features = ["fill"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
