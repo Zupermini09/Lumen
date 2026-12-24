@@ -2,7 +2,7 @@
 # Builds Lumen for iPhone and iPad on Linux, with xtool (https://xtool.sh).
 #   ./build-linux.sh            makes xtool/Lumen.app
 #   ./build-linux.sh install    also signs it and puts it on the iPhone that is plugged in
-# Needs Swift, xtool after `xtool setup`, and Rust from rustup. xtool cannot build for Apple TV.
+# Needs Swift, zip, xtool after `xtool setup`, and Rust from rustup. xtool cannot build for Apple TV.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

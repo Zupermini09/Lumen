@@ -155,7 +155,7 @@ releases. On a Mac with Xcode, and after `brew install xcodegen`, this makes a p
 apple/build.sh
 ```
 
-On Linux, [xtool](https://xtool.sh) can build it for iPhone and iPad, but not for Apple TV. Install Swift and xtool, run
+On Linux, [xtool](https://xtool.sh) can build it for iPhone and iPad, but not for Apple TV. Install Swift, xtool and zip, run
 `xtool setup` once, and then:
 
 ```bash
