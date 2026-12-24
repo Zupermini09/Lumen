@@ -15,6 +15,27 @@ const UNLIMITED: i64 = 1_000_000_000;
 /// For conversions the user did not choose a quality for.
 const FALLBACK_BITRATE: i64 = 20_000_000;
 
+/// What a phone or a TV can decode. Everything else has to be converted by the server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Abilities {
+    /// Kinds of files, by the names the server uses.
+    pub containers: Vec<String>,
+    pub video: Vec<VideoAbility>,
+    pub audio: Vec<String>,
+    /// Subtitles inside a file that the player can show.
+    pub subtitles: Vec<String>,
+    /// Including the kind without an HDR10 base layer.
+    pub dolby_vision: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoAbility {
+    pub codec: String,
+    pub ten_bit: bool,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlanRequest {
     pub item_id: String,
@@ -26,6 +47,8 @@ pub struct PlanRequest {
     pub audio: Option<i32>,
     /// A picture subtitle to draw into a converted video.
     pub burn_subtitle: Option<i32>,
+    /// None for a player that knows every format.
+    pub abilities: Option<Abilities>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,7 +91,8 @@ impl Client {
         let plan = self.plan_once(request)?;
         // Dolby Vision without an HDR10 base layer (profile 5) turns green and purple in any ordinary player.
         let bare_dolby = plan.source.video().is_some_and(|v| v.video_range_type.as_deref() == Some("DOVI"));
-        if bare_dolby && !plan.converted && plan.source.supports_transcoding != Some(false) {
+        let shows_it = request.abilities.as_ref().is_some_and(|a| a.dolby_vision);
+        if bare_dolby && !shows_it && !plan.converted && plan.source.supports_transcoding != Some(false) {
             return Ok(self.plan_once(&PlanRequest { convert: true, ..request.clone() }).unwrap_or(plan));
         }
         Ok(plan)
@@ -82,7 +106,7 @@ impl Client {
             "EnableDirectPlay": !request.convert,
             "EnableDirectStream": !request.convert,
             "EnableTranscoding": true,
-            "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some()),
+            "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some(), request.abilities.as_ref()),
         });
         // The server ignores the stream numbers unless it is told which version of the film they belong to.
         body["MediaSourceId"] = json!(request.source_id.as_ref().unwrap_or(&request.item_id));
@@ -166,7 +190,10 @@ pub fn video_hint(stream: &Stream, converted: bool) -> VideoHint {
 
 /// VLC and mpv play practically every file, so there are no limits on that side. When the server has to convert, it
 /// makes H.264, which every machine can decode.
-fn device_profile(bitrate: i64, burn: bool) -> Value {
+fn device_profile(bitrate: i64, burn: bool, abilities: Option<&Abilities>) -> Value {
+    if let Some(abilities) = abilities {
+        return limited_profile(bitrate, burn, abilities);
+    }
     let subtitle = |format: &str, method: &str| json!({ "Format": format, "Method": method });
     // A player that knows no subtitles at all gets them drawn into the picture.
     let mut subtitles: Vec<Value> = ["srt", "subrip", "ass", "ssa", "vtt", "pgssub", "dvdsub", "dvbsub", "mov_text"].iter().map(|f| subtitle(f, "Embed")).collect();
@@ -183,6 +210,52 @@ fn device_profile(bitrate: i64, burn: bool) -> Value {
             "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts",
             "VideoCodec": "h264", "AudioCodec": "aac,ac3", "MaxAudioChannels": "6", "MinSegments": 1, "BreakOnNonKeyFrames": true,
         }],
+        "SubtitleProfiles": subtitles,
+    })
+}
+
+/// For players that depend on what the device can decode. The server keeps the parts that fit and converts only the
+/// others: a film with a sound format the phone does not know keeps its picture.
+fn limited_profile(bitrate: i64, burn: bool, abilities: &Abilities) -> Value {
+    let join = |list: &[String]| list.join(",");
+    let codecs: Vec<String> = abilities.video.iter().map(|v| v.codec.clone()).collect();
+    // The first one is what the server converts to; any of them may be passed on as it is.
+    let streamable: Vec<&str> = ["h264", "hevc"].into_iter().filter(|c| *c == "h264" || codecs.iter().any(|v| v == c)).collect();
+    let sound: Vec<&str> = ["aac", "ac3", "eac3"].into_iter().filter(|c| *c == "aac" || abilities.audio.iter().any(|a| a == c)).collect();
+    let condition = |property: &str, value: u32| json!({ "Condition": "LessThanEqual", "Property": property, "Value": value.to_string(), "IsRequired": false });
+    let limits: Vec<Value> = abilities
+        .video
+        .iter()
+        .map(|video| {
+            let mut conditions = vec![condition("VideoBitDepth", if video.ten_bit { 10 } else { 8 })];
+            if video.max_width > 0 && video.max_height > 0 {
+                conditions.extend([condition("Width", video.max_width), condition("Height", video.max_height)]);
+            }
+            json!({ "Type": "Video", "Codec": video.codec, "Conditions": conditions })
+        })
+        .collect();
+    let subtitle = |format: &str, method: &str| json!({ "Format": format, "Method": method });
+    let mut subtitles: Vec<Value> = abilities.subtitles.iter().map(|f| subtitle(f, "Embed")).collect();
+    subtitles.extend(["vtt", "srt", "ass", "ssa"].iter().map(|f| subtitle(f, "External")));
+    if burn {
+        subtitles.clear();
+    }
+    json!({
+        "Name": "Lumen",
+        "MaxStreamingBitrate": bitrate,
+        "MaxStaticBitrate": UNLIMITED,
+        "DirectPlayProfiles": [
+            { "Type": "Video", "Container": join(&abilities.containers), "VideoCodec": join(&codecs), "AudioCodec": join(&abilities.audio) },
+            { "Type": "Audio" },
+        ],
+        "TranscodingProfiles": [
+            {
+                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "mp4",
+                "VideoCodec": streamable.join(","), "AudioCodec": sound.join(","), "MaxAudioChannels": "6", "MinSegments": 1, "BreakOnNonKeyFrames": true,
+            },
+            { "Type": "Audio", "Context": "Streaming", "Protocol": "hls", "Container": "mp4", "AudioCodec": "aac", "MaxAudioChannels": "2" },
+        ],
+        "CodecProfiles": limits,
         "SubtitleProfiles": subtitles,
     })
 }
@@ -290,6 +363,35 @@ mod tests {
         assert_eq!(video_hint(&stream("HLG", None), false).transfer, Transfer::Hlg);
         let sdr = video_hint(&stream("SDR", Some("bt709")), false);
         assert!(sdr.transfer == Transfer::Sdr && sdr.ten_bit && !sdr.bt2020);
+    }
+
+    #[test]
+    fn desktop_players_take_everything() {
+        let profile = device_profile(UNLIMITED, false, None);
+        assert_eq!(profile["DirectPlayProfiles"], json!([{ "Type": "Video" }, { "Type": "Audio" }]));
+        assert_eq!(profile["TranscodingProfiles"][0]["Container"], "ts");
+        assert_eq!(profile["SubtitleProfiles"].as_array().unwrap().len(), 13);
+        assert!(profile.get("CodecProfiles").is_none());
+    }
+
+    #[test]
+    fn phones_say_what_they_can_decode() {
+        let video = |codec: &str, ten_bit| VideoAbility { codec: codec.into(), ten_bit, max_width: 1920, max_height: 1080 };
+        let abilities = Abilities {
+            containers: vec!["mkv".into(), "mp4".into()],
+            video: vec![video("h264", false), video("vp9", true)],
+            audio: vec!["aac".into(), "eac3".into()],
+            subtitles: vec!["srt".into()],
+            dolby_vision: false,
+        };
+        let profile = device_profile(UNLIMITED, false, Some(&abilities));
+        assert_eq!(profile["DirectPlayProfiles"][0], json!({ "Type": "Video", "Container": "mkv,mp4", "VideoCodec": "h264,vp9", "AudioCodec": "aac,eac3" }));
+        // Only what fits in a stream, and never a codec the device lacks.
+        assert_eq!(profile["TranscodingProfiles"][0]["VideoCodec"], "h264");
+        assert_eq!(profile["TranscodingProfiles"][0]["AudioCodec"], "aac,eac3");
+        assert_eq!(profile["CodecProfiles"][0]["Conditions"][0]["Value"], "8");
+        assert_eq!(profile["CodecProfiles"][1]["Conditions"][0]["Value"], "10");
+        assert!(device_profile(UNLIMITED, true, Some(&abilities))["SubtitleProfiles"].as_array().unwrap().is_empty());
     }
 
     #[test]

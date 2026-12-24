@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 pub use engines::{EngineChoice, EngineKind, Engines};
 pub use frames::FrameSink;
+pub use lumen_core::redact;
 pub use lumen_core::video::{Transfer, VideoHint};
 pub use problem::EngineProblem;
 
@@ -76,45 +77,4 @@ pub trait Engine: Send + Sync {
     fn kind(&self) -> EngineKind;
     fn version(&self) -> String;
     fn open(&self, request: &OpenRequest, sink: Arc<FrameSink>) -> Result<Box<dyn Playback>, String>;
-}
-
-/// Stream addresses carry the access token; keep it out of logs and error messages.
-pub fn redact(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    let mut rest = message;
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        let Some((at, len)) = ["apikey=", "api_key=", "token="]
-            .iter()
-            .filter_map(|k| lower.find(k).map(|i| (i, k.len())))
-            .min()
-        else {
-            out.push_str(rest);
-            return out;
-        };
-        out.push_str(&rest[..at + len]);
-        out.push_str("***");
-        rest = &rest[at + len..];
-        // Token="abc", as in our sign-in header.
-        rest = rest.strip_prefix('"').unwrap_or(rest);
-        let end = rest
-            .find(|c: char| c == '&' || c == '"' || c == '\'' || c == ')' || c == '`' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        rest = &rest[end..];
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::redact;
-
-    #[test]
-    fn redacts_every_token() {
-        assert_eq!(
-            redact("open 'https://a/b?ApiKey=abc&x=1' and api_key=zzz end"),
-            "open 'https://a/b?ApiKey=***&x=1' and api_key=*** end"
-        );
-        assert_eq!(redact("nothing here"), "nothing here");
-        assert_eq!(redact("Token=\"abc\""), "Token=***\"");
-    }
 }

@@ -1,0 +1,6 @@
+[bindings.kotlin]
+package_name = "io.github.zupermini09.lumen.core"
+cdylib_name = "lumen_mobile"
+
+[bindings.swift]
+module_name = "LumenCore"

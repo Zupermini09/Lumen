@@ -140,13 +140,15 @@ pub struct Client {
     agent: Agent,
     pub address: String,
     pub device_id: String,
+    /// As the server lists it among the signed-in devices.
+    device: String,
     pub user_id: String,
     token: String,
 }
 
 impl Client {
     pub fn new(address: &str, device_id: &str) -> Self {
-        Self { agent: agent(), address: address.trim_end_matches('/').into(), device_id: device_id.into(), user_id: String::new(), token: String::new() }
+        Self { agent: agent(), address: address.trim_end_matches('/').into(), device_id: device_id.into(), device: std::env::consts::OS.into(), user_id: String::new(), token: String::new() }
     }
 
     pub fn signed_in(mut self, user_id: &str, token: &str) -> Self {
@@ -155,14 +157,23 @@ impl Client {
         self
     }
 
+    /// Headers take no quotes and nothing beyond plain letters.
+    pub fn on_device(mut self, name: &str) -> Self {
+        let name: String = name.chars().filter(|c| (c.is_ascii_graphic() || *c == ' ') && !matches!(c, '"' | '\\' | ',')).take(60).collect();
+        if !name.trim().is_empty() {
+            self.device = name.trim().into();
+        }
+        self
+    }
+
     pub fn host(&self) -> &str {
         self.address.split("://").last().unwrap_or(&self.address)
     }
 
     fn authorization(&self) -> String {
-        let device: String = std::env::consts::OS.into();
         let mut header = format!(
-            "MediaBrowser Client=\"Lumen\", Device=\"{device}\", DeviceId=\"{}\", Version=\"{}\"",
+            "MediaBrowser Client=\"Lumen\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"",
+            self.device,
             self.device_id,
             env!("CARGO_PKG_VERSION")
         );
@@ -494,6 +505,13 @@ mod tests {
         assert_eq!(address_candidates("nas:8096")[0], "http://nas:8096");
         assert_eq!(address_candidates("https://a.b/web/index.html"), ["https://a.b"]);
         assert!(address_candidates("  ").is_empty());
+    }
+
+    #[test]
+    fn device_names_fit_in_a_header() {
+        let header = |name| Client::new("http://a", "id").on_device(name).authorization();
+        assert!(header("Mini\"s Pixel, \n9").contains("Device=\"Minis Pixel 9\", DeviceId=\"id\""));
+        assert!(header("リビング").contains(&format!("Device=\"{}\"", std::env::consts::OS)));
     }
 
     #[test]

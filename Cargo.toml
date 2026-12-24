@@ -1,6 +1,6 @@
 [workspace]
-members = ["core"]
-# So that plain `cargo test` and `cargo clippy` look at the core too.
+members = ["core", "mobile"]
+# So that plain `cargo test` and `cargo clippy` look at the core too. The bridge for phones is built by their own scripts.
 default-members = [".", "core"]
 
 # The packaging scripts read the version from here.
