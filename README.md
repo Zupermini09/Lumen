@@ -155,6 +155,15 @@ releases. On a Mac with Xcode, and after `brew install xcodegen`, this makes a p
 apple/build.sh
 ```
 
+On Linux, [xtool](https://xtool.sh) can build it for iPhone and iPad, but not for Apple TV. Install Swift and xtool, run
+`xtool setup` once, and then:
+
+```bash
+apple/build-linux.sh install
+```
+
+This puts Lumen on the iPhone that is plugged in. With a free Apple account it works for seven days, then run it again.
+
 ## Licence
 
 [GPL-3.0](LICENSE). VLC and mpv belong to their makers. Lumen is not part of the Jellyfin project.

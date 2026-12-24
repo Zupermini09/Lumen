@@ -1,0 +1,12 @@
+# Read by xtool; build-linux.sh prepares what it needs.
+version: 1
+bundleID: io.github.zupermini09.lumen
+product: Lumen
+infoPath: build/Info-xtool.plist
+iconPath: Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+resources:
+  - ../assets/fonts/Inter-Regular.otf
+  - ../assets/fonts/Inter-Medium.otf
+  - ../assets/fonts/Inter-SemiBold.otf
+  - ../assets/fonts/InterDisplay-SemiBold.ttf
+  - ../assets/fonts/InterDisplay-Bold.ttf

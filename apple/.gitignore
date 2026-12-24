@@ -1,3 +1,7 @@
 /build/
 /Generated/
 /Lumen.xcodeproj/
+/.build/
+/.swiftpm/
+/xtool/
+/Package.resolved
