@@ -123,10 +123,9 @@ final class Playing {
         guard !closed, player.currentItem === item else { return }
         settled = true
         player.play()
-        if !announced {
-            announced = true
-            tell(.start)
-        }
+        // Also after another sound or subtitle was chosen, so that the server remembers it.
+        tell(announced ? .progress : .start)
+        announced = true
     }
 
     private func choose(_ item: AVPlayerItem) async {

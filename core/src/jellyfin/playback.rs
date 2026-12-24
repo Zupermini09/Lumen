@@ -307,6 +307,10 @@ pub struct Report {
     pub position_ms: i64,
     pub paused: bool,
     pub converted: bool,
+    /// What is heard and read, by the server's numbers. It remembers them for the next time, and forgets them when
+    /// a report leaves them out.
+    pub audio: Option<i32>,
+    pub subtitle: Option<i32>,
 }
 
 /// Sends progress in the background, one report after the other so they cannot overtake each other.
@@ -364,6 +368,8 @@ impl Client {
                 "PlaySessionId": report.session_id,
                 "PositionTicks": report.position_ms * TICKS_PER_MS,
                 "IsPaused": report.paused,
+                "AudioStreamIndex": report.audio,
+                "SubtitleStreamIndex": report.subtitle.unwrap_or(-1),
                 "CanSeek": true,
                 "PlayMethod": if report.converted { "Transcode" } else { "DirectPlay" },
             }),

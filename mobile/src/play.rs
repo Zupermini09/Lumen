@@ -219,7 +219,17 @@ impl Progress {
             Moment::Progress => ReportKind::Progress,
             Moment::Stop => ReportKind::Stop,
         };
-        self.reporter.send(Report { kind, item_id: id, source_id: stream.version, session_id: stream.session, position_ms: position_ms.max(0), paused, converted: stream.converted });
+        self.reporter.send(Report {
+            kind,
+            item_id: id,
+            source_id: stream.version,
+            session_id: stream.session,
+            position_ms: position_ms.max(0),
+            paused,
+            converted: stream.converted,
+            audio: stream.audio,
+            subtitle: stream.subtitle,
+        });
     }
 }
 

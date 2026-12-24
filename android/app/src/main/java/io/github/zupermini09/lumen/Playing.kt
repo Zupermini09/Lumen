@@ -148,7 +148,6 @@ class Playing(context: Context, private val app: LumenApp, private val session: 
         started = false
         pictured = false
         playedWithoutPicture = 0
-        val from = position
         val old = stream
         opening = scope.launch {
             val wish = Wish(card.id, version, card.audio, audio, subtitles, convert, quality.takeIf { it > 0 }, app.abilities)
@@ -174,7 +173,8 @@ class Playing(context: Context, private val app: LumenApp, private val session: 
                 item.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(Uri.parse(file.url)).setMimeType(file.mime).setId(SUBTITLE).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()))
             }
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, new.subtitle == null).build()
-            player.setMediaItem(item.build(), from)
+            // Asked for only now: the viewer may have skipped while the server was thinking.
+            player.setMediaItem(item.build(), position)
             player.prepare()
             player.playWhenReady = !paused
         }
@@ -210,10 +210,9 @@ class Playing(context: Context, private val app: LumenApp, private val session: 
         waiting = false
         if (started) return
         started = true
-        if (!announced) {
-            announced = true
-            tell(Moment.START)
-        }
+        // Also after another sound or subtitle was chosen, so that the server remembers it.
+        tell(if (announced) Moment.PROGRESS else Moment.START)
+        announced = true
     }
 
     private fun end() {

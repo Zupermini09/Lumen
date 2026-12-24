@@ -543,7 +543,9 @@ impl Session {
         self.picks.audio = Some(index);
         let Stage::Running(run) = &mut self.stage else { return };
         run.opened.audio = Some(index);
-        if run.opened.plan.converted {
+        let converted = run.opened.plan.converted;
+        self.report(ReportKind::Progress);
+        if converted {
             self.reopen();
         } else {
             self.apply_audio(index);
@@ -555,7 +557,9 @@ impl Session {
         let Stage::Running(run) = &mut self.stage else { return };
         run.opened.subtitle = index;
         // Subtitles are drawn into a conversion, so changing them means converting again.
-        if run.opened.plan.converted || (index.is_some() && loses_subtitles(run.opened.step)) {
+        let again = run.opened.plan.converted || (index.is_some() && loses_subtitles(run.opened.step));
+        self.report(ReportKind::Progress);
+        if again {
             self.reopen();
         } else {
             self.apply_subtitle(index);
@@ -772,6 +776,8 @@ impl Session {
             position_ms: self.position_ms,
             paused: self.paused,
             converted: plan.converted,
+            audio: run.opened.audio,
+            subtitle: run.opened.subtitle,
         });
     }
 
