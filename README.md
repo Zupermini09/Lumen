@@ -148,12 +148,26 @@ the Android SDK with NDK 28, Java 17 or newer, and `cargo install cargo-ndk`:
 android/build.sh
 ```
 
-`apple/` is the beginning of an app for iPhone, iPad and Apple TV, written in SwiftUI. It is not finished and not in the
-releases. On a Mac with Xcode, and after `brew install xcodegen`, this makes a project to open in Xcode:
+### iPhone, iPad and Apple TV
+
+`apple/` is the app for iPhone, iPad and Apple TV, written in SwiftUI. It works on a real Apple TV 4K, HDR included. It is
+not in the releases, so you build it and put it on your device yourself. You need a Mac with Xcode and its iOS or tvOS
+platform, and `brew install xcodegen`. This makes the project:
 
 ```bash
 apple/build.sh
 ```
+
+1. Open `apple/Lumen.xcodeproj` and add your Apple account under *Xcode → Settings*. A free one is enough.
+2. Connect the device. An iPhone or iPad goes in with a cable. For an Apple TV, open *Settings → Remotes and Devices →
+   Remote App and Devices* on the TV, then pair it on the Mac with the code it shows. In Xcode 27 you pair in Device Hub,
+   which *Manage Devices…* opens; before that it was *Window → Devices and Simulators*.
+3. Choose the target, `Lumen` for iPhone and iPad or `LumenTV` for Apple TV, and pick your team under *Signing &
+   Capabilities*. If Xcode says the bundle identifier is taken, change it to one of your own.
+4. Choose the same scheme and your device at the top, and press Run.
+
+With a free Apple account the app opens for seven days, then press Run again. `apple/build.sh` makes the project anew, so
+pick your team again after it.
 
 On Linux, [xtool](https://xtool.sh) can build it for iPhone and iPad, but not for Apple TV. Install Swift, xtool and zip, run
 `xtool setup` once, and then:
@@ -162,7 +176,7 @@ On Linux, [xtool](https://xtool.sh) can build it for iPhone and iPad, but not fo
 apple/build-linux.sh install
 ```
 
-This puts Lumen on the iPhone that is plugged in. With a free Apple account it works for seven days, then run it again.
+This puts Lumen on the iPhone that is plugged in. The seven days count here too.
 
 ## Licence
 
