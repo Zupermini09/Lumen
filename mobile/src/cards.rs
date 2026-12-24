@@ -182,18 +182,18 @@ fn up_next(sources: [Vec<Item>; 3]) -> Vec<Item> {
 
 /// The server as one signed-in user sees it.
 #[derive(uniffi::Object)]
-pub struct Library {
+pub struct Catalog {
     pub(crate) client: Client,
 }
 
-impl Library {
+impl Catalog {
     fn cards(&self, items: &[Item]) -> Vec<Card> {
         items.iter().map(|i| card(&self.client, i)).collect()
     }
 }
 
 #[uniffi::export]
-impl Library {
+impl Catalog {
     #[uniffi::constructor]
     pub fn new(account: Account, device: Device) -> Arc<Self> {
         let client = Client::new(&account.address, &device.id).on_device(&device.name).signed_in(&account.user_id, &account.token);

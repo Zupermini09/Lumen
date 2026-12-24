@@ -1,0 +1,7 @@
+.gradle
+.kotlin
+build
+local.properties
+# Made by build.sh from the Rust code
+app/src/main/jniLibs
+app/src/generated

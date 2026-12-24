@@ -422,8 +422,8 @@ impl SignIn {
             name
         });
         let busy = self.signing.loading();
-        // An account without a password is fine too.
-        let ready = !self.name.trim().is_empty() && (self.user.is_none() || !self.password.is_empty());
+        // An account without a password is fine too, and newer servers say that everybody has one.
+        let ready = !self.name.trim().is_empty();
         let field = entry(ui, &mut self.password, "Password", Some(&mut self.reveal), Some(Go { name: "Sign in", ready, busy }));
         if self.take_focus() {
             name.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&field.edit).request_focus();

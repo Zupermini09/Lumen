@@ -28,6 +28,20 @@ pub struct Abilities {
     pub dolby_vision: bool,
 }
 
+impl Abilities {
+    fn can_hear(&self, source: &MediaSource, audio: Option<i32>) -> bool {
+        let codec = source.streams("Audio").find(|s| Some(s.index) == audio).and_then(|s| s.codec.as_deref());
+        codec.is_none_or(|codec| self.audio.iter().any(|a| a.eq_ignore_ascii_case(codec)))
+    }
+
+    fn can_see_hevc(&self, source: &MediaSource) -> bool {
+        let Some(video) = source.video().filter(|v| v.codec.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("hevc"))) else { return false };
+        self.video.iter().any(|a| {
+            a.codec == "hevc" && video.bit_depth.unwrap_or(8) <= if a.ten_bit { 10 } else { 8 } && video.width.unwrap_or(0) <= a.max_width && video.height.unwrap_or(0) <= a.max_height
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VideoAbility {
     pub codec: String,
@@ -88,17 +102,31 @@ impl std::fmt::Display for PlanError {
 
 impl Client {
     pub fn plan(&self, request: &PlanRequest) -> std::result::Result<Plan, PlanError> {
-        let plan = self.plan_once(request)?;
+        let mut plan = self.plan_once(request, false)?;
+        if let Some(abilities) = request.abilities.as_ref().filter(|_| !request.audio_only) {
+            // The server only looks at the sound when it is told which track it is about.
+            let audio = request.audio.or(plan.source.default_audio_stream_index).or_else(|| plan.source.streams("Audio").next().map(|s| s.index));
+            let named = PlanRequest { audio, ..request.clone() };
+            if !plan.converted && !abilities.can_hear(&plan.source, audio) {
+                plan = self.plan_once(&named, false)?;
+            }
+            let small_enough = request.max_bitrate.is_none_or(|max| plan.source.bitrate.is_some_and(|b| b <= max));
+            if plan.converted && !request.convert && request.burn_subtitle.is_none() && small_enough && abilities.can_see_hevc(&plan.source) {
+                // Only the sound or the kind of file is in the way.
+                plan = self.plan_once(&named, true)?;
+            }
+        }
         // Dolby Vision without an HDR10 base layer (profile 5) turns green and purple in any ordinary player.
         let bare_dolby = plan.source.video().is_some_and(|v| v.video_range_type.as_deref() == Some("DOVI"));
         let shows_it = request.abilities.as_ref().is_some_and(|a| a.dolby_vision);
         if bare_dolby && !shows_it && !plan.converted && plan.source.supports_transcoding != Some(false) {
-            return Ok(self.plan_once(&PlanRequest { convert: true, ..request.clone() }).unwrap_or(plan));
+            return Ok(self.plan_once(&PlanRequest { convert: true, ..request.clone() }, false).unwrap_or(plan));
         }
         Ok(plan)
     }
 
-    fn plan_once(&self, request: &PlanRequest) -> std::result::Result<Plan, PlanError> {
+    /// `pass_hevc`: the server may send the HEVC picture on as it is, with other sound next to it.
+    fn plan_once(&self, request: &PlanRequest, pass_hevc: bool) -> std::result::Result<Plan, PlanError> {
         let bitrate = request.max_bitrate.unwrap_or(if request.convert { FALLBACK_BITRATE } else { UNLIMITED });
         let mut body = json!({
             "UserId": self.user_id,
@@ -106,7 +134,7 @@ impl Client {
             "EnableDirectPlay": !request.convert,
             "EnableDirectStream": !request.convert,
             "EnableTranscoding": true,
-            "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some(), request.abilities.as_ref()),
+            "DeviceProfile": device_profile(bitrate, request.burn_subtitle.is_some(), request.abilities.as_ref(), pass_hevc),
         });
         // The server ignores the stream numbers unless it is told which version of the film they belong to.
         body["MediaSourceId"] = json!(request.source_id.as_ref().unwrap_or(&request.item_id));
@@ -190,9 +218,9 @@ pub fn video_hint(stream: &Stream, converted: bool) -> VideoHint {
 
 /// VLC and mpv play practically every file, so there are no limits on that side. When the server has to convert, it
 /// makes H.264, which every machine can decode.
-fn device_profile(bitrate: i64, burn: bool, abilities: Option<&Abilities>) -> Value {
+fn device_profile(bitrate: i64, burn: bool, abilities: Option<&Abilities>, pass_hevc: bool) -> Value {
     if let Some(abilities) = abilities {
-        return limited_profile(bitrate, burn, abilities);
+        return limited_profile(bitrate, burn, abilities, pass_hevc);
     }
     let subtitle = |format: &str, method: &str| json!({ "Format": format, "Method": method });
     // A player that knows no subtitles at all gets them drawn into the picture.
@@ -216,11 +244,9 @@ fn device_profile(bitrate: i64, burn: bool, abilities: Option<&Abilities>) -> Va
 
 /// For players that depend on what the device can decode. The server keeps the parts that fit and converts only the
 /// others: a film with a sound format the phone does not know keeps its picture.
-fn limited_profile(bitrate: i64, burn: bool, abilities: &Abilities) -> Value {
+fn limited_profile(bitrate: i64, burn: bool, abilities: &Abilities, pass_hevc: bool) -> Value {
     let join = |list: &[String]| list.join(",");
     let codecs: Vec<String> = abilities.video.iter().map(|v| v.codec.clone()).collect();
-    // The first one is what the server converts to; any of them may be passed on as it is.
-    let streamable: Vec<&str> = ["h264", "hevc"].into_iter().filter(|c| *c == "h264" || codecs.iter().any(|v| v == c)).collect();
     let sound: Vec<&str> = ["aac", "ac3", "eac3"].into_iter().filter(|c| *c == "aac" || abilities.audio.iter().any(|a| a == c)).collect();
     let condition = |property: &str, value: u32| json!({ "Condition": "LessThanEqual", "Property": property, "Value": value.to_string(), "IsRequired": false });
     let limits: Vec<Value> = abilities
@@ -234,6 +260,17 @@ fn limited_profile(bitrate: i64, burn: bool, abilities: &Abilities) -> Value {
             json!({ "Type": "Video", "Codec": video.codec, "Conditions": conditions })
         })
         .collect();
+    let hls = |container: &str, video: &str| {
+        json!({
+            "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": container, "VideoCodec": video, "AudioCodec": sound.join(","),
+            "MaxAudioChannels": "6", "MinSegments": 1, "BreakOnNonKeyFrames": true,
+        })
+    };
+    // TS is what players and servers have got right for longest, but HEVC belongs in MP4.
+    let conversions = [
+        if pass_hevc { hls("mp4", "hevc,h264") } else { hls("ts", "h264") },
+        json!({ "Type": "Audio", "Context": "Streaming", "Protocol": "hls", "Container": "ts", "AudioCodec": "aac", "MaxAudioChannels": "2" }),
+    ];
     let subtitle = |format: &str, method: &str| json!({ "Format": format, "Method": method });
     let mut subtitles: Vec<Value> = abilities.subtitles.iter().map(|f| subtitle(f, "Embed")).collect();
     subtitles.extend(["vtt", "srt", "ass", "ssa"].iter().map(|f| subtitle(f, "External")));
@@ -248,13 +285,7 @@ fn limited_profile(bitrate: i64, burn: bool, abilities: &Abilities) -> Value {
             { "Type": "Video", "Container": join(&abilities.containers), "VideoCodec": join(&codecs), "AudioCodec": join(&abilities.audio) },
             { "Type": "Audio" },
         ],
-        "TranscodingProfiles": [
-            {
-                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "mp4",
-                "VideoCodec": streamable.join(","), "AudioCodec": sound.join(","), "MaxAudioChannels": "6", "MinSegments": 1, "BreakOnNonKeyFrames": true,
-            },
-            { "Type": "Audio", "Context": "Streaming", "Protocol": "hls", "Container": "mp4", "AudioCodec": "aac", "MaxAudioChannels": "2" },
-        ],
+        "TranscodingProfiles": conversions,
         "CodecProfiles": limits,
         "SubtitleProfiles": subtitles,
     })
@@ -367,7 +398,7 @@ mod tests {
 
     #[test]
     fn desktop_players_take_everything() {
-        let profile = device_profile(UNLIMITED, false, None);
+        let profile = device_profile(UNLIMITED, false, None, false);
         assert_eq!(profile["DirectPlayProfiles"], json!([{ "Type": "Video" }, { "Type": "Audio" }]));
         assert_eq!(profile["TranscodingProfiles"][0]["Container"], "ts");
         assert_eq!(profile["SubtitleProfiles"].as_array().unwrap().len(), 13);
@@ -384,14 +415,30 @@ mod tests {
             subtitles: vec!["srt".into()],
             dolby_vision: false,
         };
-        let profile = device_profile(UNLIMITED, false, Some(&abilities));
+        let profile = device_profile(UNLIMITED, false, Some(&abilities), false);
         assert_eq!(profile["DirectPlayProfiles"][0], json!({ "Type": "Video", "Container": "mkv,mp4", "VideoCodec": "h264,vp9", "AudioCodec": "aac,eac3" }));
         // Only what fits in a stream, and never a codec the device lacks.
         assert_eq!(profile["TranscodingProfiles"][0]["VideoCodec"], "h264");
+        assert_eq!(profile["TranscodingProfiles"][1]["Type"], "Audio");
         assert_eq!(profile["TranscodingProfiles"][0]["AudioCodec"], "aac,eac3");
         assert_eq!(profile["CodecProfiles"][0]["Conditions"][0]["Value"], "8");
         assert_eq!(profile["CodecProfiles"][1]["Conditions"][0]["Value"], "10");
-        assert!(device_profile(UNLIMITED, true, Some(&abilities))["SubtitleProfiles"].as_array().unwrap().is_empty());
+        assert_eq!(device_profile(UNLIMITED, false, Some(&abilities), true)["TranscodingProfiles"][0]["Container"], "mp4");
+        assert!(device_profile(UNLIMITED, true, Some(&abilities), false)["SubtitleProfiles"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn knows_what_a_device_can_take() {
+        let stream = |index, kind: &str, codec: &str| Stream { index, kind: kind.into(), codec: Some(codec.into()), ..Default::default() };
+        let film = |depth, width| MediaSource {
+            media_streams: vec![Stream { bit_depth: Some(depth), width: Some(width), height: Some(1080), ..stream(0, "Video", "hevc") }, stream(1, "Audio", "dts"), stream(2, "Audio", "AAC")],
+            ..Default::default()
+        };
+        let mut abilities = Abilities { video: vec![VideoAbility { codec: "hevc".into(), ten_bit: false, max_width: 1920, max_height: 1080 }], audio: vec!["aac".into()], ..Default::default() };
+        assert!(!abilities.can_hear(&film(8, 1920), Some(1)) && abilities.can_hear(&film(8, 1920), Some(2)) && abilities.can_hear(&film(8, 1920), None));
+        assert!(abilities.can_see_hevc(&film(8, 1920)) && !abilities.can_see_hevc(&film(10, 1920)) && !abilities.can_see_hevc(&film(8, 3840)));
+        abilities.video[0].ten_bit = true;
+        assert!(abilities.can_see_hevc(&film(10, 1920)));
     }
 
     #[test]

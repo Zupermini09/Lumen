@@ -5,7 +5,7 @@ use std::sync::Arc;
 use lumen_core::jellyfin::playback::{self, PlanError, PlanRequest, Report, ReportKind, Reporter};
 use lumen_core::jellyfin::{MediaSource, Stream as Media, TICKS_PER_MS};
 
-use crate::{Library, Result, Track, Trouble};
+use crate::{Catalog, Result, Track, Trouble};
 
 #[derive(Clone, Debug, Default, uniffi::Record)]
 pub struct VideoAbility {
@@ -114,7 +114,7 @@ fn summary(source: &MediaSource, audio: Option<i32>) -> String {
 }
 
 #[uniffi::export]
-impl Library {
+impl Catalog {
     /// Asks the server how to play something.
     pub fn stream(&self, wish: Wish) -> Result<Stream> {
         let trouble = |error: PlanError| match error {
@@ -209,7 +209,7 @@ pub enum Moment {
 #[uniffi::export]
 impl Progress {
     #[uniffi::constructor]
-    pub fn new(library: Arc<Library>, listener: Arc<dyn Listener>) -> Arc<Self> {
+    pub fn new(library: Arc<Catalog>, listener: Arc<dyn Listener>) -> Arc<Self> {
         Arc::new(Self { reporter: Reporter::new(library.client.clone(), move || listener.saved()) })
     }
 
