@@ -104,6 +104,20 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
+  # Not in the releases yet: this only shows whether the iPhone and Apple TV app builds.
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - run: apple/build.sh sim
+      - run: xcodebuild -quiet -project Lumen.xcodeproj -target Lumen -sdk iphonesimulator ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+        working-directory: apple
+      - run: xcodebuild -quiet -project Lumen.xcodeproj -target LumenTV -sdk appletvsimulator ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+        working-directory: apple
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -144,9 +158,49 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NDK: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy -p lumen-mobile --all-features --all-targets --locked -- -D warnings
+      - run: cargo test -p lumen-mobile --locked
+      - name: Android tools
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-36" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build the app
+        env:
+          KEYS: ${{ secrets.ANDROID_KEYSTORE }}
+          LUMEN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYS" ]; then
+            echo "$KEYS" | base64 -d > "$RUNNER_TEMP/lumen.keystore"
+            export LUMEN_KEYSTORE=$RUNNER_TEMP/lumen.keystore
+          fi
+          android/build.sh
+          # An app signed with a key that is thrown away afterwards can never be updated. Its name says so, and it stays
+          # out of releases.
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p dist
+          if [ -n "$KEYS" ]; then name=lumen-$version-android.apk; else name=lumen-$version-android-test.apk; fi
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$name"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-install, macos, windows]
+    needs: [linux-install, macos, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -156,7 +210,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd files && rm -rf ./*-screens
+          cd files && rm -rf ./*-screens && rm -f android/*-test.apk && find . -type d -empty -delete
           sha256sum */* | sed 's#  .*/#  #' > SHA256SUMS.txt
           # Made on the website, together with the tag? Then it only needs the files.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

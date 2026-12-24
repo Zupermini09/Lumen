@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon/lumen-256.png" width="112" alt=""></p>
 <h1 align="center">Lumen</h1>
-<p align="center">A native Jellyfin app for Mac, Windows and Linux.</p>
+<p align="center">A native Jellyfin app for Mac, Windows, Linux, Android and Android TV.</p>
 
 Lumen is written in Rust and draws everything itself: no browser inside, so menus open the moment you click them, also
 in the middle of a 4K film.
@@ -67,6 +67,21 @@ folders to remove everything.
 Fedora leaves some codecs out of its own packages. If a film ends up being converted by your server, get the full
 `vlc-plugins-freeworld` and `ffmpeg` from [RPM Fusion](https://rpmfusion.org/Configuration).
 
+### Android phones, tablets and TVs
+
+One app for all of them, for Android 8 and newer. Take the `.apk` and open it on the phone; Android asks once whether
+your browser may install apps. On a TV, the easiest way is an app like *Downloader*, or from a computer:
+
+```bash
+adb install lumen-*-android.apk
+```
+
+The files under *Artifacts* that end in `-test.apk` are signed with a throwaway key: fine for trying out, but the next
+version does not install over them.
+
+On Android, Lumen plays with the player that is built into the system, and your server converts what the device cannot
+decode.
+
 ## Keys in the player
 
 | Key | |
@@ -126,6 +141,19 @@ cargo run --release
 `dist/`.
 
 The part that talks to the server is a crate of its own, in `core/`, so that apps for other systems can share it.
+`mobile/` is the bridge from there to Kotlin and Swift, and `android/` is the Android app. For that one you also need
+the Android SDK with NDK 28, Java 17 or newer, and `cargo install cargo-ndk`:
+
+```bash
+android/build.sh
+```
+
+`apple/` is the beginning of an app for iPhone, iPad and Apple TV, written in SwiftUI. It is not finished and not in the
+releases. On a Mac with Xcode, and after `brew install xcodegen`, this makes a project to open in Xcode:
+
+```bash
+apple/build.sh
+```
 
 ## Licence
 
