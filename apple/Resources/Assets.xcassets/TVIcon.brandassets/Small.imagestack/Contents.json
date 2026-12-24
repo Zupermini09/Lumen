@@ -1,0 +1,8 @@
+{
+  "layers": [
+    { "filename": "Sign.imagestacklayer" },
+    { "filename": "Glass.imagestacklayer" },
+    { "filename": "Light.imagestacklayer" }
+  ],
+  "info": { "author": "xcode", "version": 1 }
+}

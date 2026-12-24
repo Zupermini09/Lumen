@@ -16,6 +16,9 @@ final class Store {
     /// Bits per second; 0 for the original file.
     var quality: Int { didSet { saved.set(quality, forKey: "quality") } }
 
+    /// The picture behind the sign-in page: something from this server.
+    @ObservationIgnored var picture: String { didSet { saved.set(picture, forKey: "picture") } }
+
     /// Different on every device: a server signs out the old one when the same id signs in again.
     let device: Device
 
@@ -25,6 +28,7 @@ final class Store {
         autoplay = saved.object(forKey: "autoplay") as? Bool ?? true
         skip = Skip(rawValue: saved.string(forKey: "skip") ?? "") ?? .ask
         quality = saved.integer(forKey: "quality")
+        picture = saved.string(forKey: "picture") ?? ""
         let id = saved.string(forKey: "device") ?? UUID().uuidString
         saved.set(id, forKey: "device")
         device = Device(id: id, name: UIDevice.current.name)

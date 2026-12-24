@@ -18,8 +18,16 @@ struct SignIn: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 18) {
+            #if os(tvOS)
+            // Sharp behind the faces, out of focus behind the forms.
+            if let server, step != .address {
+                Backdrop(address: model.store.picture.isEmpty ? "\(server.address())/Branding/Splashscreen" : model.store.picture)
+                    .blur(radius: step == .faces ? 0 : 50, opaque: true).overlay(.black.opacity(step == .faces ? 0 : 0.5))
+                    .animation(.easeInOut(duration: 0.4), value: step).ignoresSafeArea()
+            }
+            #endif
+            GeometryReader { room in ScrollView {
+                VStack(spacing: Room.tv ? 28 : 18) {
                     switch step {
                     case .address: addressStep
                     case .faces: faces
@@ -29,12 +37,26 @@ struct SignIn: View {
                     if busy { ProgressView() }
                     if let trouble = trouble ?? model.notice { Text(trouble).font(.text(Room.tv ? 24 : 14)).foregroundStyle(Color(red: 1, green: 0.47, blue: 0.42)).multilineTextAlignment(.center) }
                 }
-                .frame(maxWidth: Room.tv ? 900 : 440).padding(Room.side).padding(.top, 90).frame(maxWidth: .infinity)
+                #if os(tvOS)
+                .frame(maxWidth: step == .faces ? .infinity : 900).padding(.vertical, 20)
+                .frame(maxWidth: .infinity, minHeight: room.size.height, alignment: step == .faces && !model.store.picture.isEmpty ? .bottom : .center)
+                #else
+                .frame(maxWidth: 440).padding(Room.side).padding(.top, 90).frame(maxWidth: .infinity)
+                #endif
             }
-            if step != .address { GlassButton(icon: "chevron.left", name: "Back", act: back).padding(Room.side) }
+            .scrollClipDisabled() }
+            // A TV has a button for it on the remote.
+            if step != .address, !Room.tv { GlassButton(icon: "chevron.left", name: "Back", act: back).padding(Room.side) }
         }
-        .foregroundStyle(Color.ink)
-        .onAppear { address = model.store.address }
+        .inked()
+        #if os(tvOS)
+        .onExitCommand(perform: step == .address ? nil : back)
+        #endif
+        .onAppear {
+            address = model.store.address
+            // Typing is slow with a remote, and the server is known.
+            if Room.tv, !address.isEmpty { find(address, keep: model.notice) }
+        }
         .task { nearby = (try? await away { nearbyServers() }) ?? [] }
     }
 
@@ -42,28 +64,36 @@ struct SignIn: View {
         Text("Connect to Jellyfin").font(.display(Room.tv ? 54 : 28))
         field(TextField("Server address", text: $address).keyboardType(.URL)).onSubmit { find(address) }
         MainButton(title: "Connect") { find(address) }.disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || busy)
-        if !nearby.isEmpty { Text("On your network").font(.text(13)).foregroundStyle(Color.dim).padding(.top, 12) }
+        if !nearby.isEmpty { Text("On your network").font(.text(Room.tv ? 24 : 13)).foregroundStyle(Color.dim).padding(.top, 12) }
         ForEach(nearby, id: \.address) { found in
             Button(found.name) { address = found.address; find(found.address) }.font(.text(Room.tv ? 28 : 16, .medium))
         }
     }
 
     @ViewBuilder private var faces: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: Room.tv ? 220 : 112), spacing: 24)], spacing: 24) {
-            ForEach(people, id: \.name) { person in
-                Button { pick(person) } label: {
-                    VStack(spacing: 10) {
-                        Group {
-                            if person.picture != nil { Picture(address: person.picture) } else { Text(person.name.prefix(1).uppercased()).font(.display(Room.tv ? 80 : 44)) }
-                        }
-                        .frame(width: Room.tv ? 200 : 104, height: Room.tv ? 200 : 104).glass(Circle()).clipShape(Circle())
-                        Text(person.name).font(.text(Room.tv ? 26 : 16, .medium)).lineLimit(1)
-                    }
-                }
-                .buttonStyle(.plain).disabled(busy)
+        #if os(tvOS)
+        VStack(spacing: 50) {
+            ForEach(Array(stride(from: 0, to: people.count, by: 6)), id: \.self) { row in
+                HStack(spacing: 56) { ForEach(people[row..<min(row + 6, people.count)], id: \.name) { face($0) } }.focusSection()
             }
         }
+        #else
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 24)], spacing: 24) { ForEach(people, id: \.name) { face($0) } }
+        #endif
         Button("Someone else") { name = ""; step = .password }.font(.text(Room.tv ? 28 : 16, .medium)).padding(.top, 16)
+    }
+
+    private func face(_ person: Person) -> some View {
+        Button { pick(person) } label: {
+            VStack(spacing: Room.tv ? 22 : 10) {
+                Group {
+                    if person.picture != nil { Picture(address: person.picture) } else { Text(person.name.prefix(1).uppercased()).font(.display(Room.tv ? 80 : 44)) }
+                }
+                .frame(width: Room.tv ? 210 : 104, height: Room.tv ? 210 : 104).glass(Circle()).clipShape(Circle()).overlay { Ring() }
+                Text(person.name).font(.text(Room.tv ? 28 : 16, .medium)).lineLimit(1)
+            }
+        }
+        .buttonStyle(FaceStyle()).disabled(busy)
     }
 
     @ViewBuilder private var passwordStep: some View {
@@ -78,8 +108,9 @@ struct SignIn: View {
 
     private func field(_ content: some View) -> some View {
         #if os(tvOS)
-        content.autocorrectionDisabled().textInputAutocapitalization(.never)
-        #else
+        content.autocorrectionDisabled().textInputAutocapitalization(.never).font(.text(30))
+        #endif
+        #if os(iOS)
         content.autocorrectionDisabled().textInputAutocapitalization(.never).font(.text(17)).padding(.horizontal, 20).frame(height: 52).glass()
         #endif
     }
@@ -96,7 +127,7 @@ struct SignIn: View {
         if person.hasPassword { step = .password } else { enter() }
     }
 
-    private func find(_ address: String) {
+    private func find(_ address: String, keep notice: String? = nil) {
         let device = model.store.device
         work {
             let found = try await away {
@@ -106,15 +137,24 @@ struct SignIn: View {
             server = found.0
             people = found.1
             codes = found.2
+            // The picture is from the films of the server before.
+            if model.store.address != found.0.address() { model.store.picture = "" }
             model.store.address = found.0.address()
             step = people.isEmpty ? .password : .faces
+            trouble = notice
         }
     }
 
     private func enter() {
         guard let server else { return }
         let (name, password) = (name, password)
-        work { model.enter(try await away { try server.signIn(name: name, password: password) }) }
+        work {
+            do { model.enter(try await away { try server.signIn(name: name, password: password) }) } catch {
+                // The server let us believe that this one has no password.
+                if case Trouble.WrongPassword = error { step = .password }
+                throw error
+            }
+        }
     }
 
     private func work(_ act: @escaping @MainActor () async throws -> Void) {
@@ -135,6 +175,7 @@ private struct Code: View {
     let server: Server
     let failed: (String) -> Void
     @State private var code = ""
+    @State private var round = 0
 
     var body: some View {
         VStack(spacing: 18) {
@@ -142,15 +183,20 @@ private struct Code: View {
             if code.isEmpty { ProgressView() } else { Text("\(String(code.prefix(3))) \(String(code.dropFirst(3)))").font(.display(Room.tv ? 110 : 60)).monospacedDigit() }
             Text("On a device where you are signed in to Jellyfin, open your profile, choose Quick Connect and type in this code.")
                 .font(.text(Room.tv ? 26 : 15)).foregroundStyle(Color.dim).multilineTextAlignment(.center)
+            // Also because a remote needs something to be on.
+            if Room.tv { MainButton(title: "New code") { round += 1 }.padding(.top, 20) }
         }
-        .task {
+        .task(id: round) {
+            code = ""
             do {
                 let server = server
                 let quick = try await away { try server.quickCode() }
                 code = quick.code
                 while true {
                     try await Task.sleep(for: .seconds(3))
-                    if let account = try await away({ try server.quickSignIn(secret: quick.secret) }) { return model.enter(account) }
+                    do {
+                        if let account = try await away({ try server.quickSignIn(secret: quick.secret) }) { return model.enter(account) }
+                    } catch Trouble.Offline {} // A hiccup of the network: the code is still good.
                 }
             } catch is CancellationError {} catch { failed(error.words) }
         }

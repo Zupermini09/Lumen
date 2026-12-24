@@ -47,39 +47,132 @@ extension View {
     }
 }
 
+extension View {
+    /// Light text. A TV turns the text on what the remote is on black by itself, and a colour set from outside would stop that.
+    @ViewBuilder
+    func inked() -> some View {
+        #if os(tvOS)
+        self
+        #else
+        foregroundStyle(Color.ink)
+        #endif
+    }
+
+    /// The remote finds its way in here from anywhere above or below, not only from right over it.
+    @ViewBuilder
+    func reachable() -> some View {
+        #if os(tvOS)
+        focusSection()
+        #else
+        self
+        #endif
+    }
+
+    /// Tells whether a page is scrolled down, so that the art behind it can step back for the text. On a TV the focus tells that.
+    @ViewBuilder
+    func scrolled(_ low: Binding<Bool>) -> some View {
+        #if os(tvOS)
+        self
+        #else
+        background { GeometryReader { room in Color.clear.onChange(of: room.frame(in: .scrollView).minY < -90) { _, new in low.wrappedValue = new } } }
+        #endif
+    }
+
+    /// Behind a whole page. On a phone it is as high as the screen, on a TV it also covers the edges.
+    @ViewBuilder
+    func behind() -> some View {
+        #if os(tvOS)
+        ignoresSafeArea()
+        #else
+        containerRelativeFrame(.vertical).ignoresSafeArea()
+        #endif
+    }
+}
+
+/// A round face that grows under the remote. The system's own style would put a white square behind it.
+struct FaceStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
+
+    private struct Face: View {
+        @Environment(\.isFocused) private var focused
+        let configuration: Configuration
+
+        var body: some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed ? 1.02 : focused ? 1.12 : 1)
+                .opacity(focused || !Room.tv ? 1 : 0.8)
+                .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 24, y: 14)
+                .animation(.spring(duration: 0.28), value: focused)
+        }
+    }
+}
+
+/// The edge of a face while the remote is on it.
+struct Ring: View {
+    @Environment(\.isFocused) private var focused
+    var body: some View { Circle().strokeBorder(.white, lineWidth: 5).padding(-9).opacity(focused ? 1 : 0) }
+}
+
 /// A picture from the server; a quiet surface until it is there.
 struct Picture: View {
     let address: String?
     var fallback = ""
+    var font = Font.text(Room.tv ? 24 : 15, .medium)
 
     var body: some View {
         AsyncImage(url: address.flatMap { URL(string: $0) }, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
             if let image = phase.image { image.resizable().scaledToFill() } else {
-                Color.raised.overlay { Text(fallback).font(.text(15, .medium)).foregroundStyle(Color.dim).multilineTextAlignment(.center).padding(8) }
+                Color.raised.overlay { Text(fallback).font(font).foregroundStyle(Color.dim).multilineTextAlignment(.center).padding(8) }
             }
         }
     }
 }
 
-/// Art behind a page, dark towards the text.
+#if os(tvOS)
+/// The name of a page. The system's own is grey and in the middle, away from what it belongs to.
+struct Heading: View {
+    let text: String
+    var body: some View { Text(text).font(.display(56)).foregroundStyle(Color.ink).lineLimit(1) }
+}
+#endif
+
+/// Art behind a page, dark towards the text. It changes once the new one is there, never to black.
 struct Backdrop: View {
     let address: String?
+    @State private var image: UIImage?
 
     var body: some View {
-        Color.black.overlay { if address != nil { Picture(address: address).id(address).transition(.opacity) } }
+        Color.black.overlay { if let image { Image(uiImage: image).resizable().scaledToFill().id(image).transition(.opacity) } }
             .clipped()
             .overlay { LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .clear, location: 0.3), .init(color: .black.opacity(0.75), location: 0.75), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom) }
             .overlay { if Room.tv { LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .trailing) } }
-            .animation(.easeInOut(duration: 0.4), value: address)
+            // As one picture, so that dimming it does not show the edge under the gradient.
+            .compositingGroup()
+            .animation(.easeInOut(duration: 0.4), value: image)
+            .task(id: address) {
+                // While the remote runs along the shelf the picture stays.
+                if image != nil, (try? await Task.sleep(for: .milliseconds(160))) == nil { return }
+                guard let url = address.flatMap({ URL(string: $0) }) else { image = nil; return }
+                // A server that is busy making the picture smaller may fail the first time.
+                for _ in 0..<3 {
+                    if let (data, _) = try? await URLSession.shared.data(from: url), let new = await UIImage(data: data)?.byPreparingForDisplay() {
+                        if !Task.isCancelled { image = new }
+                        return
+                    }
+                    if (try? await Task.sleep(for: .seconds(2))) == nil { return }
+                }
+            }
     }
 }
 
 struct Facts: View {
     let card: Card
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Room.tv ? 22 : 12) {
             ForEach(Array(card.facts.enumerated()), id: \.offset) { Text($0.element) }
-            if let rating = card.rating { Label(String(format: "%.1f", rating), systemImage: "star.fill").labelStyle(.titleAndIcon) }
+            if let rating = card.rating {
+                HStack(spacing: Room.tv ? 8 : 5) { Image(systemName: "star.fill").imageScale(.small); Text(String(format: "%.1f", rating)) }
+            }
         }
         .font(.text(Room.tv ? 26 : 14)).foregroundStyle(Color.ink.opacity(0.85)).lineLimit(1)
     }
@@ -114,7 +207,7 @@ struct GlassButton: View {
 
     var body: some View {
         #if os(tvOS)
-        Button(action: act) { Image(systemName: icon) }.accessibilityLabel(name)
+        Button(action: act) { Image(systemName: icon).frame(width: 34, height: 34) }.buttonBorderShape(.circle).accessibilityLabel(name)
         #else
         Button(action: act) { Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(width: 48, height: 48).glass(Circle()) }
             .buttonStyle(.plain).accessibilityLabel(name)

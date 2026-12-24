@@ -14,7 +14,11 @@ struct Player: View {
     #if os(iOS)
     /// Goes up with every touch; the buttons at the top go away a while after the last one.
     @State private var touches = 0
-    @State private var buttons = true
+    @State private var buttons = false
+    @Environment(\.verticalSizeClass) private var height
+    #else
+    /// The remote's arrows move nothing while the skip button is there, so it goes away after a while.
+    @State private var offered = false
     #endif
 
     var body: some View {
@@ -25,7 +29,8 @@ struct Player: View {
                     .ignoresSafeArea()
                     #if os(iOS)
                     .simultaneousGesture(TapGesture().onEnded { buttons = true; touches += 1 })
-                    .overlay(alignment: .top) { if buttons { top(playing) } }
+                    // Only out of sight and not gone, or a menu that is open would close with it.
+                    .overlay(alignment: .top) { top(playing).opacity(buttons ? 1 : 0).allowsHitTesting(buttons) }
                     .animation(.easeInOut(duration: 0.2), value: buttons)
                     .task(id: touches) {
                         if (try? await Task.sleep(for: .seconds(4))) != nil { buttons = false }
@@ -43,12 +48,18 @@ struct Player: View {
                 }
             }
         }
-        .foregroundStyle(Color.ink)
+        .inked()
         .onAppear {
             guard playing == nil else { return }
             playing = Playing(session: session, play: play, quality: model.store.quality)
         }
         .onDisappear { playing?.close() }
+        #if os(tvOS)
+        .task(id: playing?.segment) {
+            offered = playing?.segment != nil
+            if offered, (try? await Task.sleep(for: .seconds(15))) != nil { offered = false }
+        }
+        #endif
         .onChange(of: playing?.ended) { _, ended in
             guard ended == true else { return }
             if let next = playing?.next, model.store.autoplay { go(Play(card: next, from: 0)) } else { dismiss() }
@@ -61,6 +72,9 @@ struct Player: View {
     }
 
     private func action(_ playing: Playing) -> Action? {
+        #if os(tvOS)
+        guard offered else { return nil }
+        #endif
         guard model.store.skip != .never, playing.trouble == nil, let segment = playing.segment else { return nil }
         let name = switch segment.kind {
         case "Outro": playing.next != nil ? "Next episode" : "Skip credits"
@@ -72,10 +86,9 @@ struct Player: View {
     }
 
     #if os(iOS)
-    /// Closing, and the choices that the system's player on a phone has no place for.
+    /// The choices that the system's player on a phone has no place for, in line with its own buttons.
     private func top(_ playing: Playing) -> some View {
-        HStack(spacing: 10) {
-            GlassButton(icon: "xmark", name: "Close") { dismiss() }
+        Group {
             if let stream = playing.stream {
                 Menu {
                     if stream.audioTracks.count > 1 {
@@ -96,12 +109,16 @@ struct Player: View {
                     }
                     .pickerStyle(.menu)
                 } label: {
-                    Image(systemName: "captions.bubble").font(.system(size: 18, weight: .medium)).frame(width: 48, height: 48).glass(Circle())
+                    Image(systemName: "captions.bubble").font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44).glass(Circle())
                 }
                 .accessibilityLabel("Sound, subtitles and quality")
+            } else {
+                // The system brings a button for this once there is a film.
+                GlassButton(icon: "xmark", name: "Close") { dismiss() }
             }
         }
-        .padding(.top, 8)
+        // On its side a phone has no safe area at the top, but the system keeps away from the edge.
+        .padding(.top, height == .compact ? 24 : 0)
     }
     #endif
 
@@ -125,12 +142,21 @@ private struct Screen: UIViewControllerRepresentable {
     let quality: Int
     let action: Action?
 
-    final class Overlay {
+    final class Overlay: NSObject, AVPlayerViewControllerDelegate {
         let line = UILabel()
+        var low: NSLayoutConstraint?
         let skip = UIButton(type: .system)
         var act: () -> Void = {}
         var shown = ""
         var menus: (Stream?, Int)?
+
+        #if os(tvOS)
+        /// The subtitles make room for the bar at the bottom.
+        func playerViewController(_ screen: AVPlayerViewController, willTransitionToVisibilityOfTransportBar visible: Bool, with coordinator: any AVPlayerViewControllerAnimationCoordinator) {
+            low?.constant = visible ? -340 : -90
+            coordinator.addCoordinatedAnimations { screen.contentOverlayView?.layoutIfNeeded() }
+        }
+        #endif
     }
 
     func makeCoordinator() -> Overlay { Overlay() }
@@ -142,15 +168,22 @@ private struct Screen: UIViewControllerRepresentable {
         screen.canStartPictureInPictureAutomaticallyFromInline = true
         #endif
         let overlay = context.coordinator
+        #if os(tvOS)
+        screen.delegate = overlay
+        // Lumen has its own menu for them, with the names from the server. This leaves the system's one out.
+        screen.allowedSubtitleOptionLanguages = ["zxx"]
+        #endif
         overlay.line.numberOfLines = 0
         overlay.line.textAlignment = .center
         overlay.line.translatesAutoresizingMaskIntoConstraints = false
         guard let over = screen.contentOverlayView else { return screen }
         over.addSubview(overlay.line)
+        let low = overlay.line.bottomAnchor.constraint(equalTo: over.bottomAnchor, constant: Room.tv ? -90 : -34)
+        overlay.low = low
         NSLayoutConstraint.activate([
             overlay.line.centerXAnchor.constraint(equalTo: over.centerXAnchor),
             overlay.line.widthAnchor.constraint(lessThanOrEqualTo: over.widthAnchor, multiplier: 0.85),
-            overlay.line.bottomAnchor.constraint(equalTo: over.bottomAnchor, constant: Room.tv ? -90 : -34),
+            low,
         ])
         #if os(iOS)
         overlay.skip.configuration = .borderedProminent()
@@ -161,7 +194,7 @@ private struct Screen: UIViewControllerRepresentable {
         screen.view.addSubview(overlay.skip)
         NSLayoutConstraint.activate([
             overlay.skip.trailingAnchor.constraint(equalTo: screen.view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            overlay.skip.bottomAnchor.constraint(equalTo: screen.view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
+            overlay.skip.bottomAnchor.constraint(equalTo: screen.view.safeAreaLayoutGuide.bottomAnchor, constant: -122),
         ])
         #endif
         return screen

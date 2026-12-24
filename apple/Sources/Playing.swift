@@ -23,6 +23,8 @@ final class Playing {
     private(set) var quality: Int
 
     @ObservationIgnored private var lines: [SubtitleLine] = []
+    /// Stands where the subtitles go while there are none to show yet.
+    @ObservationIgnored private var notice = ""
     @ObservationIgnored private var audio: Int32?
     @ObservationIgnored private var subtitles = Subtitles.suggested
     @ObservationIgnored private var convert = false
@@ -56,7 +58,10 @@ final class Playing {
             Task { @MainActor in if let self, self.announced { self.tell(.progress) } }
         })
         let card = card
-        others.append(Task { segments = (try? await session.ask { $0.segments(id: card.id) }) ?? [] })
+        others.append(Task {
+            segments = (try? await session.ask { $0.segments(id: card.id) }) ?? []
+            log.info("parts: \(self.segments.map { "\($0.kind) \($0.startMs / 1000)-\($0.endMs / 1000) s" }.joined(separator: ", "), privacy: .public)")
+        })
         if card.kind == "Episode" { others.append(Task { next = (try? await session.ask { try $0.episodeAfter(episode: card) }) ?? nil }) }
         open()
     }
@@ -141,7 +146,7 @@ final class Playing {
     private func follow(_ time: CMTime) {
         guard settled, !ended, time.isNumeric else { return }
         position = max(0, Int64(time.seconds * 1000))
-        let text = lines.last { $0.start <= position && position < $0.end }?.text ?? ""
+        let text = lines.last { $0.start <= position && position < $0.end }?.text ?? notice
         if text != line { line = text }
         if player.timeControlStatus == .playing, Date.now.timeIntervalSince(reported) > 10 { tell(.progress) }
     }
@@ -187,6 +192,9 @@ final class Playing {
     private func tell(_ moment: Moment) {
         guard let stream else { return }
         reported = .now
+        if let seen = player.currentItem?.accessLog()?.events.last {
+            log.info("at \(self.position / 1000) s: \(seen.numberOfDroppedVideoFrames) frames dropped, \(seen.numberOfStalls) stops, \(Int(seen.observedBitrate / 1_000_000)) Mbit/s of \(Int(seen.indicatedBitrate / 1_000_000)) needed")
+        }
         session.progress.tell(moment: moment, id: card.id, stream: stream, positionMs: position, paused: player.timeControlStatus == .paused)
     }
 
@@ -233,12 +241,46 @@ final class Playing {
     private func show(_ file: SubtitleFile?) {
         lines = []
         line = ""
+        notice = ""
         // The server turns every kind of text into this one.
         guard let file, let address = URL(string: file.url.replacingOccurrences(of: "/Stream.ass?", with: "/Stream.srt?").replacingOccurrences(of: "/Stream.vtt?", with: "/Stream.srt?")) else { return }
         others.append(Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: address), stream?.subtitleFile == file else { return }
-            lines = SubtitleLine.read(String(decoding: data, as: UTF8.self))
+            // The server first has to read the whole film to get at the text inside it, which takes minutes for a big one.
+            // What stands in front of a server, such as Cloudflare, gives up before that. The server goes on, so ask again.
+            var request = URLRequest(url: address)
+            request.timeoutInterval = 900
+            let asked = Date.now
+            let slow = Task {
+                try await Task.sleep(for: .seconds(4))
+                if stream?.subtitleFile == file { await say("The subtitles are on their way. For a big film this can take a few minutes.") }
+            }
+            defer { slow.cancel() }
+            var code = 0
+            while Date.now.timeIntervalSince(asked) < 1200 {
+                let answer = try? await URLSession.shared.data(for: request)
+                guard !Task.isCancelled, stream?.subtitleFile == file else { return }
+                code = (answer?.1 as? HTTPURLResponse)?.statusCode ?? 0
+                if let data = answer?.0, code == 200 {
+                    notice = ""
+                    lines = SubtitleLine.read(String(decoding: data, as: UTF8.self))
+                    log.info("subtitles: \(self.lines.count) lines after \(Int(Date.now.timeIntervalSince(asked))) s")
+                    return
+                }
+                log.info("subtitles: answer \(code) after \(Int(Date.now.timeIntervalSince(asked))) s")
+                // 0 is no answer at all, the others are from a server in between that would not wait.
+                guard [0, 502, 503, 504, 522, 524].contains(code) else { break }
+                try? await Task.sleep(for: .seconds(5))
+            }
+            guard !Task.isCancelled, stream?.subtitleFile == file else { return }
+            slow.cancel()
+            await say("Your server could not send these subtitles.")
         })
+    }
+
+    private func say(_ text: String) async {
+        notice = text
+        try? await Task.sleep(for: .seconds(7))
+        if notice == text { notice = "" }
     }
 }
 
