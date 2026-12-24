@@ -188,10 +188,17 @@ impl Client {
     /// Intros, credits and so on. Empty when the server does not have any or does not know about them.
     pub fn segments(&self, item: &str) -> Vec<Segment> {
         let mut list = self.get::<Segments>(&format!("MediaSegments/{item}")).map(|s| s.items).unwrap_or_default();
-        list.retain(|s| s.end_ticks > s.start_ticks);
+        list.retain(believable);
         list.sort_by_key(|s| s.start_ticks);
         list
     }
+}
+
+/// Servers guess where the credits are, and sometimes say that they start in the middle of an episode.
+/// Going to the next one there would lose half of it, so credits are at most a third of all there is.
+fn believable(segment: &Segment) -> bool {
+    let length = segment.end_ticks - segment.start_ticks;
+    length > 0 && (segment.kind != "Outro" || length <= segment.end_ticks / 3)
 }
 
 pub fn video_hint(stream: &Stream, converted: bool) -> VideoHint {
@@ -391,6 +398,16 @@ mod tests {
 
     fn stream(range: &str, transfer: Option<&str>) -> Stream {
         Stream { video_range_type: Some(range.into()), color_transfer: transfer.map(Into::into), bit_depth: Some(10), width: Some(3840), height: Some(2160), ..Default::default() }
+    }
+
+    #[test]
+    fn credits_from_the_middle_are_not_believed() {
+        let segment = |kind: &str, start: i64, end: i64| Segment { kind: kind.into(), start_ticks: start * 10_000_000, end_ticks: end * 10_000_000 };
+        assert!(believable(&segment("Outro", 1330, 1396)));
+        assert!(believable(&segment("Outro", 9000, 9900)));
+        assert!(!believable(&segment("Outro", 630, 1396)));
+        assert!(!believable(&segment("Outro", 60, 60)));
+        assert!(believable(&segment("Intro", 0, 51)));
     }
 
     #[test]
