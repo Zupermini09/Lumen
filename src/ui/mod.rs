@@ -4,7 +4,6 @@ mod details;
 mod home;
 mod images;
 mod library;
-mod live;
 mod loader;
 mod player;
 mod search;
@@ -58,9 +57,6 @@ pub struct Cx {
     /// Goes up whenever something was watched, rated or listed, so that pages know they are out of date.
     pub changes: Arc<AtomicU64>,
     pub libraries: Vec<Item>,
-    pub tv: live::Tv,
-    /// The account may record television.
-    pub can_record: bool,
     /// Version, sound and subtitles chosen before pressing Play, by item.
     pub picks: HashMap<String, Picks>,
     /// What the page in front has painted across the window, for the glass above it.
@@ -82,7 +78,7 @@ impl Cx {
         loader.reload(&self.ctx, move || fetch(&client));
     }
 
-    pub fn change(&self, change: impl FnOnce(&Client) -> Result<(), ApiError> + Send + 'static) {
+    fn change(&self, change: impl FnOnce(&Client) -> Result<(), ApiError> + Send + 'static) {
         let (client, changes, ctx) = (self.client.clone(), self.changes.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             if let Err(e) = change(&client) {
@@ -139,8 +135,6 @@ struct Main {
     player: Option<PlayerPage>,
     /// Which episode to start for "Play" on a show.
     starting: Option<Loader<Option<Item>>>,
-    /// About a program on television.
-    sheet: Option<live::Sheet>,
     reporter: Arc<Reporter>,
 }
 
@@ -285,8 +279,6 @@ impl Main {
             engines: Arc::new(Engines::default()),
             actions: Vec::new(),
             libraries: Vec::new(),
-            tv: live::Tv::default(),
-            can_record: false,
             picks: HashMap::new(),
             behind: None,
             client,
@@ -304,7 +296,6 @@ impl Main {
             stack: vec![home],
             player: None,
             starting: None,
-            sheet: None,
             reporter,
             cx,
         }
@@ -325,7 +316,6 @@ impl Main {
             && let Some(server) = &mut self.cx.settings.server
         {
             server.avatar_tag = user.primary_image_tag.clone();
-            self.cx.can_record = user.policy.enable_live_tv_management;
         }
 
         if let Some(player) = &mut self.player {
@@ -353,13 +343,7 @@ impl Main {
         if self.starting.is_some() {
             self.start_show(ui);
         }
-        if let Some(sheet) = &mut self.sheet {
-            if !sheet.show(ui, &mut self.cx) {
-                self.sheet = None;
-            }
-        } else {
-            self.keys(ui);
-        }
+        self.keys(ui);
 
         for action in std::mem::take(&mut self.cx.actions) {
             match action {
@@ -409,11 +393,7 @@ impl Main {
             "CollectionFolder" | "UserView" | "Genre" | "Folder" | "BoxSet" | "MusicAlbum" | "Playlist" | "MusicArtist" | "PlaylistsFolder" => {
                 Box::new(library::Library::new(&mut self.cx, item))
             }
-            "Audio" | "TvChannel" | "LiveTvChannel" => return self.play(item, None),
-            "Program" | "LiveTvProgram" | "TvProgram" => {
-                self.sheet = Some(live::Sheet::new(&self.cx, item));
-                return;
-            }
+            "Audio" => return self.play(item, None),
             _ => Box::new(details::Details::new(&mut self.cx, item)),
         };
         self.push(page);
@@ -426,7 +406,6 @@ impl Main {
             Tab::Search => Box::new(search::Search::new(&mut self.cx)),
             Tab::Settings => Box::new(settings::SettingsPage::new(&mut self.cx)),
             Tab::Library(id) => match self.cx.libraries.iter().find(|l| l.id == *id).cloned() {
-                Some(library) if library.collection_type.as_deref() == Some("livetv") => Box::new(live::Live::new(&mut self.cx)),
                 Some(library) => Box::new(library::Library::new(&mut self.cx, library)),
                 None => return,
             },
@@ -437,7 +416,6 @@ impl Main {
     }
 
     fn play(&mut self, item: Item, start: Option<i64>) {
-        self.sheet = None;
         if item.is("Series") {
             self.starting = Some(self.cx.load(move |c| {
                 if let Some(next) = c.series_next(&item.id)? {
@@ -517,7 +495,7 @@ impl Main {
         left += TAB + 14.0;
 
         let mut tabs = vec![(Tab::Home, "Home".to_owned())];
-        tabs.extend(self.cx.libraries.iter().map(|l| (Tab::Library(l.id.clone()), l.name.clone())));
+        tabs.extend(self.cx.libraries.iter().filter(|l| l.collection_type.as_deref() != Some("livetv")).map(|l| (Tab::Library(l.id.clone()), l.name.clone())));
         tabs.push((Tab::MyList, "My List".into()));
         // In the middle of the window, unless that gets in the way of what is on the right.
         let room = right - (TAB * 2.0 + 10.0) - 14.0 - left - 10.0;

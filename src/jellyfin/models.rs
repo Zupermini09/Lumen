@@ -21,15 +21,6 @@ pub struct User {
     pub name: String,
     pub primary_image_tag: Option<String>,
     pub has_password: Option<bool>,
-    pub policy: Policy,
-}
-
-/// What the account is allowed to do.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct Policy {
-    /// Recording, that is.
-    pub enable_live_tv_management: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -133,26 +124,6 @@ pub struct Item {
     pub media_sources: Vec<MediaSource>,
     pub chapters: Vec<Chapter>,
     pub is_folder: bool,
-    /// Live TV: channels have a number, programs a channel and a time.
-    pub number: Option<String>,
-    pub channel_id: Option<String>,
-    pub channel_name: Option<String>,
-    pub channel_number: Option<String>,
-    pub current_program: Option<Box<Item>>,
-    pub start_date: Option<String>,
-    pub episode_title: Option<String>,
-    pub is_movie: Option<bool>,
-    pub is_series: Option<bool>,
-    pub is_sports: Option<bool>,
-    pub is_news: Option<bool>,
-    pub is_kids: Option<bool>,
-    pub is_live: Option<bool>,
-    pub is_premiere: Option<bool>,
-    pub is_repeat: Option<bool>,
-    /// Set when it is going to be recorded.
-    pub timer_id: Option<String>,
-    pub series_timer_id: Option<String>,
-    pub program_id: Option<String>,
     /// Something worth saying under the card, set by the page that shows it.
     #[serde(skip)]
     pub note: Option<String>,
@@ -267,7 +238,7 @@ impl Item {
 
     /// A wide picture: the still for an episode, artwork for the rest.
     pub fn wide(&self) -> Option<ImageRef> {
-        if (self.is("Episode") || self.is_program())
+        if self.is("Episode")
             && let Some(still) = self.own("Primary")
         {
             return Some(still);
@@ -320,7 +291,6 @@ pub struct MediaSource {
     pub media_streams: Vec<Stream>,
     pub default_audio_stream_index: Option<i32>,
     pub default_subtitle_stream_index: Option<i32>,
-    pub live_stream_id: Option<String>,
 }
 
 /// A sound or subtitle track to pick from.
@@ -491,17 +461,6 @@ impl MediaSource {
 
     pub fn video(&self) -> Option<&Stream> {
         self.streams("Video").next()
-    }
-
-    /// The server calls every stream of a channel number -1. Here each has its own.
-    pub fn number_streams(&mut self) {
-        if self.media_streams.iter().any(|s| s.index < 0) {
-            for (i, stream) in self.media_streams.iter_mut().enumerate() {
-                stream.index = i as i32;
-            }
-            self.default_audio_stream_index = None;
-            self.default_subtitle_stream_index = None;
-        }
     }
 }
 

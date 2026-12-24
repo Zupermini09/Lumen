@@ -11,8 +11,6 @@ in the middle of a 4K film.
 - **Original quality** by default, with HDR10, HLG and Dolby Vision (with an HDR10 base) adapted to your screen.
 - **Made for the couch and the desk:** resume, next episode, skip intro and credits, chapters, previews on the time
   line, subtitles in your language, your own list, libraries as posters or as a list.
-- **Live TV:** what is on now, a guide for the coming days, all your channels, and recordings. Change channels with
-  PgUp and PgDn or by typing the number, pause, and go back to live.
 - **Dark** on every page, in windows from 480 × 400 up.
 - **Sign in** with a password or with Quick Connect.
 
@@ -89,10 +87,7 @@ Fedora leaves some codecs out of its own packages. If a film ends up being conve
 | T, A | Sound and subtitles |
 | Q | Quality and speed |
 | X | Chapters |
-| E | Episodes, TV channels |
-| PgUp, PgDn | TV: channel up, down |
-| 0 to 9 | TV: channel by number |
-| P | TV: the channel before |
+| E | Episodes |
 | ?, F1 | These keys |
 | Esc | Close menu, then video |
 | Backspace | Close the video |
@@ -111,6 +106,13 @@ lumen --probe film.mkv --engine vlc
 ```
 
 To see how Lumen behaves without a player, set `LUMEN_BREAK=vlc` or `LUMEN_BREAK=vlc,mpv`.
+
+## No Live TV yet
+
+Lumen does not have Live TV. We could not get it working, and we have no working Live TV to test it with. If you know
+how to add it, feel free to contribute: open a pull request. An earlier attempt, with a guide, channels and recordings,
+is in commit [`78975ea`](https://github.com/Zupermini09/Lumen/commit/78975ea159d1227cb26735289c882fb0b48275d5) if you
+want a starting point.
 
 ## Build
 

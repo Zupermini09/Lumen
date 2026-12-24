@@ -47,8 +47,6 @@ pub struct Settings {
     pub library_sort: Sort,
     /// Libraries as lines of text instead of posters.
     pub library_lines: bool,
-    /// The latest first.
-    pub recent_channels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -83,7 +81,6 @@ impl Default for Settings {
             volume: 100,
             library_sort: Sort::Name,
             library_lines: false,
-            recent_channels: Vec::new(),
         }
     }
 }

@@ -10,7 +10,6 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 
 use super::images::width_step;
-use super::live::channel_logo;
 use super::settings::QUALITIES;
 use super::theme::*;
 use super::widgets::*;
@@ -48,12 +47,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("G, H", "Subtitles earlier, later"),
     ("Shift G, H", "Sound earlier, later"),
     ("T, A", "Sound and subtitles"),
-    ("PgUp, PgDn", "TV: channel up, down"),
-    ("0 to 9", "TV: channel by number"),
-    ("P", "TV: the channel before"),
     ("Q", "Quality and speed"),
     ("X", "Chapters"),
-    ("E", "Episodes, TV channels"),
+    ("E", "Episodes"),
     ("?, F1", "These keys"),
     ("Esc", "Close menu, then video"),
     ("Backspace", "Close the video"),
@@ -76,7 +72,6 @@ enum Panel {
     Options,
     Chapters,
     Episodes,
-    Channels,
     Keys,
 }
 
@@ -113,13 +108,6 @@ pub struct PlayerPage {
     accept: bool,
     /// Nothing to see since.
     waiting: Option<Instant>,
-    /// The channel to go to, once the viewer has stopped at it.
-    zap: Option<(Item, Instant)>,
-    /// A channel number being typed.
-    number: String,
-    /// The channel watched before this one.
-    before: Option<String>,
-    find: String,
 }
 
 impl PlayerPage {
@@ -128,13 +116,6 @@ impl PlayerPage {
         let id = item.id.clone();
         let episode = item.clone();
         let picks = cx.picks_for(&item);
-        let before = if item.is_channel() {
-            let before = cx.settings.recent_channels.iter().find(|c| **c != item.id).cloned();
-            cx.remember_channel(&item.id);
-            before
-        } else {
-            None
-        };
         let session = Session::new(cx.client.clone(), cx.engines.clone(), reporter, &cx.settings, (item, start_ms, picks), move || ctx.request_repaint());
         Self {
             session,
@@ -160,10 +141,6 @@ impl PlayerPage {
             behind: None,
             accept: false,
             waiting: None,
-            zap: None,
-            number: String::new(),
-            before,
-            find: String::new(),
         }
     }
 
@@ -203,9 +180,6 @@ impl PlayerPage {
     }
 
     fn step(&mut self, seconds: i64) {
-        if self.session.live {
-            return;
-        }
         self.session.skip(seconds * 1000);
         self.sign(if seconds < 0 { icon::REWIND } else { icon::FAST_FORWARD });
         self.active = Instant::now();
@@ -229,9 +203,6 @@ impl PlayerPage {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
 
-        if let Some(exit) = self.zapping(ui) {
-            return Some(exit);
-        }
         if let Some(failure) = self.session.failure().cloned() {
             return self.failure(ui, cx, &failure);
         }
@@ -335,82 +306,12 @@ impl PlayerPage {
         let there = match panel {
             Panel::Chapters => self.full.get().is_some_and(|i| i.chapters.len() > 1),
             Panel::Episodes => self.session.item.is("Episode") && self.session.item.series_id.is_some(),
-            Panel::Channels => self.session.live,
             _ => true,
         };
         let open = self.panel == Some(panel);
         self.panel = (there && !open).then_some(panel);
         if self.panel == Some(Panel::Episodes) {
             self.load_episodes(cx);
-        }
-    }
-
-    /// Up or down from the channel that is on, or from the one on its way.
-    fn zap(&mut self, cx: &mut Cx, by: i32) {
-        let Some(channels) = cx.channels().filter(|c| c.len() > 1) else { return };
-        let from = self.zap.as_ref().map_or(&self.session.item.id, |(c, _)| &c.id);
-        let at = channels.iter().position(|c| c.id == *from).unwrap_or(0) as i32;
-        let next = (at + by).rem_euclid(channels.len() as i32) as usize;
-        self.zap = Some((channels[next].clone(), Instant::now()));
-        self.active = Instant::now();
-    }
-
-    /// Tuning in takes the server a while, so only do it once the viewer has settled on a channel.
-    fn zapping(&mut self, ui: &Ui) -> Option<Exit> {
-        const SETTLE: Duration = Duration::from_millis(700);
-        let (channel, since) = self.zap.as_ref()?;
-        if since.elapsed() < SETTLE {
-            soon(ui, 50);
-            return None;
-        }
-        let channel = channel.clone();
-        self.zap = None;
-        (channel.id != self.session.item.id).then_some(Exit::Play(channel))
-    }
-
-    /// What the channel shows now.
-    fn program(&self, cx: &mut Cx) -> Option<Item> {
-        let now = super::live::now();
-        cx.channel(&self.session.item.id)?.current_program.filter(|p| p.on_air(now)).map(|p| *p)
-    }
-
-    /// Keys that only mean something on television.
-    fn live_keys(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let pressed = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        if pressed(Key::PageUp) {
-            self.zap(cx, 1);
-        }
-        if pressed(Key::PageDown) {
-            self.zap(cx, -1);
-        }
-        if pressed(Key::E) {
-            self.open(cx, Panel::Channels);
-        }
-        if pressed(Key::P)
-            && let Some(before) = self.before.clone().and_then(|id| cx.channel(&id))
-        {
-            self.zap = Some((before, Instant::now() - Duration::from_secs(1)));
-        }
-        const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-        for (digit, key) in DIGITS.into_iter().enumerate() {
-            if pressed(key) {
-                if self.zap.is_none() {
-                    self.number.clear();
-                }
-                self.number += &digit.to_string();
-                let channel = cx.channels().and_then(|c| c.iter().find(|c| c.channel_number() == self.number).cloned());
-                match channel {
-                    // More digits may follow.
-                    Some(channel) => self.zap = Some((channel, Instant::now() + Duration::from_millis(500))),
-                    None if self.number.len() < 4 && cx.channels().is_some_and(|c| c.iter().any(|c| c.channel_number().starts_with(&self.number))) => {
-                        self.zap = Some((self.session.item.clone(), Instant::now() + Duration::from_millis(800)));
-                    }
-                    None => {
-                        self.session.say(format!("There is no channel {}", self.number));
-                        self.zap = None;
-                    }
-                }
-            }
         }
     }
 
@@ -436,17 +337,7 @@ impl PlayerPage {
         }
     }
 
-    fn keys(&mut self, ui: &mut Ui, cx: &mut Cx) -> Option<Exit> {
-        // Letters belong to the search field while someone types there.
-        if ui.ctx().text_edit_focused() {
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.panel = None;
-            }
-            return None;
-        }
-        if self.session.live {
-            self.live_keys(ui, cx);
-        }
+    fn keys(&mut self, ui: &mut Ui, cx: &Cx) -> Option<Exit> {
         // Shifted ones first: the plain ones below do not mind Shift.
         for (key, by) in [(Key::G, -100), (Key::H, 100)] {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key)) {
@@ -497,7 +388,7 @@ impl PlayerPage {
             }
         }
         for (key, by) in [(Key::OpenBracket, -0.25), (Key::CloseBracket, 0.25)] {
-            if pressed(key) && !self.session.live {
+            if pressed(key) {
                 let rate = (self.session.rate + by).clamp(0.5, 2.0);
                 self.session.set_rate(rate);
                 self.session.say(format!("Speed {rate}×"));
@@ -558,17 +449,10 @@ impl PlayerPage {
     }
 
     /// Waiting, short signs, and messages.
-    fn middle(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect, controls: f32) {
+    fn middle(&mut self, ui: &mut Ui, cx: &Cx, area: Rect, controls: f32) {
         let behind = self.behind.as_ref();
         // On a narrow screen the buttons are here.
         let taken = area.width() < NARROW && controls > 0.0;
-        // Changing channels: where it is going, large enough to read from the sofa.
-        let going = self.zap.as_ref().map(|(channel, _)| channel.clone());
-        if let Some(channel) = going.or_else(|| (self.session.live && self.session.picture().is_none()).then(|| self.session.item.clone())) {
-            self.waiting.get_or_insert_with(Instant::now);
-            self.tuning(ui, cx, area, &channel);
-            return;
-        }
         if self.session.waiting() {
             let since = *self.waiting.get_or_insert_with(Instant::now);
             spinner(ui, area.center(), if taken { 40.0 } else { 24.0 });
@@ -602,38 +486,6 @@ impl PlayerPage {
         }
     }
 
-    /// The channel that is on its way.
-    fn tuning(&self, ui: &mut Ui, cx: &mut Cx, area: Rect, channel: &Item) {
-        let channel = cx.channel(&channel.id).unwrap_or_else(|| channel.clone());
-        let size = vec2(420.0_f32.min(area.width() - 40.0), 216.0);
-        let rect = Rect::from_center_size(area.center() - vec2(0.0, 20.0), size);
-        thick_glass(ui, &cx.images, self.behind.as_ref(), rect, 30.0);
-        channel_logo(ui, cx, &channel, Rect::from_center_size(pos2(rect.center().x, rect.top() + 62.0), vec2(150.0, 64.0)), 1.0);
-        let settled = self.zap.is_none();
-        let number = if !self.number.is_empty() && !settled { self.number.as_str() } else { channel.channel_number() };
-        let title = if settled { format!("Tuning in to {}", channel.name) } else { format!("{number}   {}", channel.name) };
-        let program = channel.current_program.as_deref().filter(|p| p.on_air(super::live::now())).map(|p| p.name.clone()).unwrap_or_default();
-        let since = self.waiting.map_or(0, |w| w.elapsed().as_secs());
-        let note = match since {
-            _ if !settled => "",
-            0..8 => "",
-            8..30 => "The first picture can take half a minute.",
-            _ => "Still waiting for the channel to answer.",
-        };
-        for (text, weight, size, color, y) in [(title.trim(), Weight::Semibold, 18.0, TEXT, 108.0), (program.as_str(), Weight::Regular, 14.5, white(0.72), 138.0), (note, Weight::Regular, 13.0, white(0.6), 184.0)] {
-            let line = layout(ui, text, weight, size, color, rect.width() - 48.0, 1);
-            ui.painter().galley(pos2(rect.center().x - line.size().x / 2.0, rect.top() + y), line, color);
-        }
-        if settled {
-            // Nobody knows how long it takes, so this only says that it is alive.
-            let line = Rect::from_center_size(pos2(rect.center().x, rect.top() + 174.0), vec2(120.0, 3.0));
-            let t = (ui.input(|i| i.time) as f32 * 0.8).sin() * 0.5 + 0.5;
-            ui.painter().rect_filled(line, 1.5, white(0.16));
-            ui.painter().rect_filled(Rect::from_min_size(line.min + vec2(80.0 * t, 0.0), vec2(40.0, 3.0)), 1.5, TEXT);
-            ui.ctx().request_repaint();
-        }
-    }
-
     fn controls(&mut self, ui: &mut Ui, cx: &mut Cx, area: Rect) -> Option<Exit> {
         let mut exit = None;
         let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 340.0), area.max);
@@ -657,31 +509,10 @@ impl PlayerPage {
             exit = Some(e);
         }
         glass(ui, &cx.images, self.behind.as_ref(), line, LINE / 2.0);
-        let program = if self.session.live { self.program(cx) } else { None };
-        if self.session.live {
-            self.air_line(ui, program.as_ref(), line.shrink2(vec2(18.0, 0.0)));
-        } else {
-            self.time_line(ui, cx, line.shrink2(vec2(18.0, 0.0)));
-        }
+        self.time_line(ui, cx, line.shrink2(vec2(18.0, 0.0)));
 
-        let mut item = self.session.item.clone();
+        let item = self.session.item.clone();
         let mut title_y = line.top() - 14.0;
-        if self.session.live {
-            let channel = cx.channel(&item.id).unwrap_or_else(|| item.clone());
-            let logo = Rect::from_min_size(pos2(line.right() - 104.0, title_y - 46.0), vec2(100.0, 44.0));
-            if self.panel.is_none() {
-                channel_logo(ui, cx, &channel, logo, 0.95);
-            }
-            if let Some(program) = &program {
-                let part = program.part();
-                let below = if part.is_empty() { channel.name.clone() } else { format!("{part}   {}", channel.name) };
-                let galley = layout(ui, &below, Weight::Medium, 15.5, white(0.8), area.width() * 0.6, 1);
-                title_y -= galley.size().y;
-                ui.painter().galley(pos2(line.left() + 4.0, title_y), galley, TEXT);
-                title_y -= 2.0;
-                item.name = program.name.clone();
-            }
-        }
         let left_ms = self.session.length_ms() - self.session.position_ms();
         let left = line.left() + 4.0;
         let covered = self.previewed.is_some_and(|p| p.right() > line.right() - 130.0);
@@ -733,17 +564,7 @@ impl PlayerPage {
             self.pause();
         }
         let next_to = (ROW + SMALL) / 2.0 + GAP;
-        if self.session.live {
-            for (by, glyph, name) in [(-1, icon::CARET_DOWN, "Channel down (PgDn)"), (1, icon::CARET_UP, "Channel up (PgUp)")] {
-                if self.round(ui, cx, place(next_to * by as f32, SMALL), glyph, name, false).clicked() {
-                    self.zap(cx, by);
-                }
-            }
-        }
         for (by, glyph, name) in [(-1, icon::ARROW_COUNTER_CLOCKWISE, format!("{step} seconds back (←)")), (1, icon::ARROW_CLOCKWISE, format!("{step} seconds forward (→)"))] {
-            if self.session.live {
-                break;
-            }
             let place = place(next_to * by as f32, SMALL);
             let response = self.round(ui, cx, place, "", &name, false);
             ui.painter().text(place.center(), Align2::CENTER_CENTER, glyph, Weight::Line.font(29.0), TEXT);
@@ -765,9 +586,6 @@ impl PlayerPage {
         }
         if self.full.get().is_some_and(|i| i.chapters.len() > 1) {
             panels.push((Panel::Chapters, icon::BOOKMARK_SIMPLE, "Chapters (X)"));
-        }
-        if self.session.live {
-            panels.push((Panel::Channels, icon::LIST, "Channels (E)"));
         }
         panels.push((Panel::Tracks, icon::SUBTITLES, "Sound and subtitles (T)"));
         panels.push((Panel::Options, icon::SLIDERS_HORIZONTAL, "Quality and speed (Q)"));
@@ -819,52 +637,6 @@ impl PlayerPage {
             self.session.set_volume((level * 100.0).round() as u32, false);
         }
         response.on_hover_cursor(CursorIcon::PointingHand);
-    }
-
-    /// For television: when the program began, how far it is, and when it ends.
-    fn air_line(&mut self, ui: &mut Ui, program: Option<&Item>, rect: Rect) {
-        let now = super::live::now();
-        let behind = self.session.behind().as_secs();
-        // The badge turns into the way back after a pause.
-        let late = behind >= 5 && self.session.picture().is_some();
-        let badge = pos2(rect.left() - 4.0, rect.center().y - 10.0);
-        let mut x = if late {
-            let text = layout(ui, "Go live", Weight::Semibold, 13.0, TEXT, 100.0, 1);
-            let place = Rect::from_min_size(pos2(badge.x - 4.0, rect.center().y - 14.0), vec2(text.size().x + 22.0, 28.0));
-            let response = ui.interact(place, ui.scope_id().with("go live"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go live"));
-            ui.painter().rect_filled(place, 14.0, white(if response.hovered() { 0.30 } else { 0.20 }));
-            ui.painter().galley(place.center() - text.size() / 2.0, text, TEXT);
-            if response.clicked() {
-                self.session.go_live();
-            }
-            place.right() + 12.0
-        } else {
-            super::live::live_badge(ui, badge).right() + 14.0
-        };
-        if late {
-            let text = layout(ui, &format!("{} behind", clock(behind as i64 * 1000)), Weight::Medium, 14.0, white(0.75), 120.0, 1);
-            ui.painter().galley(pos2(x, rect.center().y - text.size().y / 2.0), text.clone(), TEXT);
-            x += text.size().x + 18.0;
-        }
-        let Some((program, (start, end))) = program.and_then(|p| Some((p, p.airs()?))) else {
-            let text = layout(ui, "No program information", Weight::Medium, 14.0, white(0.6), rect.right() - x, 1);
-            ui.painter().galley(pos2(x, rect.center().y - text.size().y / 2.0), text, TEXT);
-            return;
-        };
-        let from = layout(ui, &crate::jellyfin::live::time_of_day(start), Weight::Medium, 14.0, TEXT, 90.0, 1);
-        let until = layout(ui, &crate::jellyfin::live::time_of_day(end), Weight::Medium, 14.0, white(0.75), 90.0, 1);
-        ui.painter().galley(pos2(x, rect.center().y - from.size().y / 2.0), from.clone(), TEXT);
-        x += from.size().x + 14.0;
-        ui.painter().galley(pos2(rect.right() - until.size().x, rect.center().y - until.size().y / 2.0), until.clone(), TEXT);
-        let track = Rect::from_min_max(pos2(x, rect.center().y - 2.0), pos2((rect.right() - until.size().x - 14.0).max(x + 10.0), rect.center().y + 2.0));
-        let place = |time: i64| track.left() + track.width() * ((time - start) as f32 / (end - start) as f32).clamp(0.0, 1.0);
-        ui.painter().rect_filled(track, 2.0, white(0.28));
-        // What has been broadcast, and what has been seen of it.
-        if program.on_air(now) && late {
-            ui.painter().rect_filled(track.with_max_x(place(now)), 2.0, white(0.3));
-        }
-        ui.painter().rect_filled(track.with_max_x(place(now - behind as i64)), 2.0, TEXT);
     }
 
     fn time_line(&mut self, ui: &mut Ui, cx: &mut Cx, rect: Rect) {
@@ -984,7 +756,6 @@ impl PlayerPage {
             (Panel::Chapters, _) => (330.0, self.full.get().map_or(1, |i| i.chapters.len()) as f32 * 36.0),
             (Panel::Options, _) => (430.0, 6.0 * 36.0 + 40.0),
             (Panel::Keys, _) => (640.0, KEYS.len().div_ceil(2) as f32 * 27.0 + 6.0),
-            (Panel::Channels, _) => (420.0, 460.0),
             (Panel::Episodes, _) => (420.0, self.episodes.get().map_or(4, |e| e.len().max(1)) as f32 * EPISODE + 10.0),
         };
         let width = width.min(area.width() - side * 2.0);
@@ -1020,7 +791,6 @@ impl PlayerPage {
                 });
             }
             Panel::Episodes => return self.episode_panel(ui, cx, inside),
-            Panel::Channels => return self.channel_panel(ui, cx, inside),
             Panel::Keys => self.column(ui, inside, "Keys", |ui, _| key_table(ui, 2)),
             Panel::Tracks => {
                 let source = self.session.source()?;
@@ -1064,8 +834,7 @@ impl PlayerPage {
             }
             Panel::Options => {
                 let (top, foot) = inside.split_top_bottom_at_y(inside.bottom() - 42.0);
-                // Television cannot be hurried.
-                let (left, right) = top.split_left_right_at_fraction(if self.session.live { 1.0 } else { 0.58 });
+                let (left, right) = top.split_left_right_at_fraction(0.58);
                 // Nothing is gained by asking for more than the file has.
                 let most = self.session.source().and_then(|s| s.bitrate).filter(|b| *b > 0).unwrap_or(i64::MAX);
                 let chosen = self.session.quality();
@@ -1076,16 +845,14 @@ impl PlayerPage {
                         }
                     }
                 });
-                if !self.session.live {
-                    self.column(ui, right, "Speed", |ui, page| {
+                self.column(ui, right, "Speed", |ui, page| {
                     for rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
                         let name = if rate == 1.0 { "Normal".to_owned() } else { format!("{rate}×") };
                         if choice(ui, &name, page.session.rate == rate) {
                             page.session.set_rate(rate);
                         }
                     }
-                    });
-                }
+                });
                 for (i, text) in self.session.how().iter().enumerate() {
                     let galley = layout(ui, text, Weight::Regular, 12.5, DIM, foot.width() - 24.0, 1);
                     ui.painter().galley(pos2(foot.left() + 12.0, foot.top() + 6.0 + i as f32 * 18.0), galley, DIM);
@@ -1162,77 +929,6 @@ impl PlayerPage {
                     ui.painter().galley(pos2(x, rect.top() + 35.0), below, DIM);
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !here {
                         play = Some(episode.clone());
-                    }
-                }
-            });
-        });
-        play
-    }
-
-    /// Every channel and what it shows. Returns the one to go to.
-    fn channel_panel(&mut self, ui: &mut Ui, cx: &mut Cx, inside: Rect) -> Option<Item> {
-        const CHANNEL: f32 = 62.0;
-        let (head, list) = inside.split_top_bottom_at_y(inside.top() + 48.0);
-        let field = Rect::from_min_size(head.min + vec2(4.0, 0.0), vec2(head.width() - 8.0, 38.0));
-        ui.painter().rect_filled(field, 19.0, white(0.10));
-        ui.painter().text(field.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, icon::MAGNIFYING_GLASS, Weight::Line.font(15.0), white(0.7));
-        let font = Weight::Medium.font(14.0);
-        let edit = egui::TextEdit::singleline(&mut self.find)
-            .hint_text(egui::RichText::new("Name or number").font(font.clone()).color(white(0.5)))
-            .font(font)
-            .margin(egui::Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
-            .desired_width(field.width() - 54.0)
-            .frame(egui::Frame::NONE);
-        let inner = Rect::from_min_max(pos2(field.left() + 38.0, field.top()), pos2(field.right() - 14.0, field.bottom()));
-        let entered = ui.put(inner, edit).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let Some(channels) = cx.channels() else {
-            spinner(ui, list.center(), 12.0);
-            return None;
-        };
-        let wanted = self.find.trim().to_lowercase();
-        let mut found: Vec<&Item> = channels.iter().filter(|c| super::live::matches(c, &wanted)).collect();
-        // Favorites are what one goes to most.
-        found.sort_by_key(|c| !c.user_data.is_favorite);
-        let current = self.session.item.id.clone();
-        let now = super::live::now();
-        let mut play = None;
-        if entered && !wanted.is_empty() {
-            play = found.first().filter(|c| c.id != current).map(|c| (*c).clone());
-        }
-        at(ui, list, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("channels").auto_shrink(false).show(ui, |ui| {
-                for channel in found {
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), CHANNEL), Sense::click());
-                    let here = channel.id == current;
-                    // Opens at the one that is on.
-                    let seen = response.id.with("seen");
-                    if here && !ui.data(|d| d.get_temp::<bool>(seen).unwrap_or(false)) {
-                        ui.data_mut(|d| d.insert_temp(seen, true));
-                        ui.scroll_to_rect_animation(rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
-                    }
-                    if !ui.is_rect_visible(rect) {
-                        continue;
-                    }
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, here, &channel.name));
-                    if here || response.hovered() || response.has_focus() {
-                        ui.painter().rect_filled(rect, 14.0, white(if here { 0.14 } else { 0.10 }));
-                    }
-                    channel_logo(ui, cx, channel, Rect::from_min_size(rect.min + vec2(12.0, 13.0), vec2(76.0, 36.0)), 1.0);
-                    let x = rect.left() + 104.0;
-                    let width = rect.right() - x - 14.0;
-                    let program = channel.current_program.as_deref().filter(|p| p.on_air(now));
-                    let title = layout(ui, program.map_or(channel.name.as_str(), |p| p.name.as_str()), Weight::Medium, 14.0, TEXT, width, 1);
-                    ui.painter().galley(pos2(x, rect.top() + 9.0), title, TEXT);
-                    let until = program.and_then(|p| p.airs()).map(|(_, end)| format!(", until {}", crate::jellyfin::live::time_of_day(end))).unwrap_or_default();
-                    let below = layout(ui, format!("{}  {}{until}", channel.channel_number(), channel.name).trim(), Weight::Regular, 12.5, DIM, width, 1);
-                    ui.painter().galley(pos2(x, rect.top() + 30.0), below, DIM);
-                    if let Some(aired) = program.and_then(|p| p.aired(now)) {
-                        progress_bar(ui.painter(), Rect::from_min_size(pos2(x, rect.bottom() - 7.0), vec2(width, 2.0)), aired);
-                    }
-                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !here {
-                        play = Some(channel.clone());
                     }
                 }
             });
@@ -1352,7 +1048,7 @@ impl PlayerPage {
     }
 
     /// Nothing worked: say so in a way that helps.
-    fn failure(&mut self, ui: &mut Ui, cx: &mut Cx, failure: &Failure) -> Option<Exit> {
+    fn failure(&mut self, ui: &mut Ui, cx: &Cx, failure: &Failure) -> Option<Exit> {
         self.awake = None;
         let area = ui.max_rect();
         let item = self.session.item.clone();
@@ -1363,27 +1059,7 @@ impl PlayerPage {
         window_drag(ui, Rect::from_min_size(area.min, vec2(area.width(), 60.0)));
         let width = 600.0_f32.min(area.width() - 60.0);
         let mut exit = None;
-        let mut middle = area.center().x;
-        if self.session.live {
-            if !ui.ctx().text_edit_focused() {
-                self.live_keys(ui, cx);
-                self.panel = None;
-            }
-            if let Some((channel, _)) = self.zap.clone() {
-                self.tuning(ui, cx, area, &channel);
-                return None;
-            }
-            // Beside the bad news: everything else that is on.
-            if area.width() >= 1120.0 {
-                middle = area.center().x - 230.0;
-                let list = Rect::from_center_size(pos2(area.center().x + 330.0, area.center().y), vec2(420.0, (area.height() - 160.0).min(620.0)));
-                thick_glass(ui, &cx.images, self.behind.as_ref(), list, 26.0);
-                if let Some(channel) = self.channel_panel(ui, cx, list.shrink(10.0)) {
-                    return Some(Exit::Play(channel));
-                }
-            }
-        }
-        let column = Rect::from_min_max(pos2(middle - width / 2.0, area.top()), pos2(middle + width / 2.0, area.bottom()));
+        let column = Rect::from_min_max(pos2(area.center().x - width / 2.0, area.top()), pos2(area.center().x + width / 2.0, area.bottom()));
         at(ui, column, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1407,9 +1083,6 @@ impl PlayerPage {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if primary_button(ui, icon::ARROW_CLOCKWISE, "Try again").clicked() {
                         self.session.start_over();
-                    }
-                    if self.session.live && area.width() < 1120.0 && quiet_button(ui, "", "Next channel").clicked() {
-                        self.zap(cx, 1);
                     }
                     if quiet_button(ui, "", "Back").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         exit = self.close(ui);

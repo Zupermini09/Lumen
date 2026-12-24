@@ -27,8 +27,6 @@ enum Look {
     Soft,
     /// Out of focus and dark, however bright the picture is.
     Glow,
-    /// To be seen on a dark page.
-    Logo,
 }
 
 impl Look {
@@ -38,7 +36,6 @@ impl Look {
             Look::Sharp => 0,
             Look::Soft => 0x5af7_5af7_5af7_5af7,
             Look::Glow => 0x610e_610e_610e_610e,
-            Look::Logo => 0x1060_1060_1060_1060,
         }
     }
 }
@@ -104,15 +101,6 @@ impl Images {
     /// Its colours as a dim light, for the background of a page.
     pub fn glow(&self, url: &str) -> Option<(TextureHandle, f32)> {
         self.find(url, Look::Glow)
-    }
-
-    /// A logo that can be seen on black.
-    pub fn logo(&self, url: &str) -> Option<(TextureHandle, f32)> {
-        self.find(url, Look::Logo)
-    }
-
-    pub fn logo_failed(&self, url: &str) -> bool {
-        matches!(self.shared.entries.lock().unwrap().get(&(key(url) ^ Look::Logo.salt())), Some(Entry { state: State::Missing(_), .. }))
     }
 
     fn find(&self, url: &str, look: Look) -> Option<(TextureHandle, f32)> {
@@ -220,7 +208,6 @@ fn load(file: &std::path::Path, url: &str, look: Look, agent: &ureq::Agent) -> O
         Look::Sharp => decode(bytes),
         Look::Soft => blurred(bytes),
         Look::Glow => blurred(bytes).map(dimmed),
-        Look::Logo => decode(bytes).map(on_black),
     };
     if let Some(image) = fs::read(file).ok().and_then(|bytes| decode(&bytes)) {
         return Some(image);
@@ -243,20 +230,6 @@ pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
     } else {
         ColorImage::from_rgb(size, image.to_rgb8().as_raw())
     })
-}
-
-/// Logos made for white paper become white themselves. Any with a colour or some white in it stay as they are.
-fn on_black(mut image: ColorImage) -> ColorImage {
-    let dark = |c: &Color32| c.r().max(c.g()).max(c.b()) as f32 <= c.a() as f32 * 0.3;
-    let solid = image.pixels().iter().filter(|c| c.a() > 128).count();
-    let bright = image.pixels().iter().filter(|c| c.a() > 128 && !dark(c)).count();
-    let clear = image.pixels().iter().any(|c| c.a() < 20);
-    if clear && solid > 0 && (bright as f32) < solid as f32 * 0.03 {
-        for pixel in image.pixels_mut() {
-            *pixel = Color32::from_white_alpha(pixel.a());
-        }
-    }
-    image
 }
 
 /// Small is enough: there is nothing sharp left in it.
@@ -335,17 +308,6 @@ mod tests {
         assert!(snow.pixels()[0].g() < 30);
         let night = dimmed(ColorImage::filled([4, 4], Color32::from_rgb(10, 20, 40)));
         assert!(night.pixels()[0].b() > night.pixels()[0].r());
-    }
-
-    #[test]
-    fn only_black_logos_turn_white() {
-        let logo = |ink: Color32| {
-            let mut image = ColorImage::filled([4, 4], ink);
-            image.pixels_mut()[0] = Color32::TRANSPARENT;
-            on_black(image).pixels()[5]
-        };
-        assert_eq!(logo(Color32::from_rgb(10, 10, 10)), Color32::WHITE);
-        assert_eq!(logo(Color32::from_rgb(200, 20, 30)), Color32::from_rgb(200, 20, 30));
     }
 
     #[test]

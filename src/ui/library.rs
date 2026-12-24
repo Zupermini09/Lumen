@@ -389,8 +389,7 @@ impl Page for MyList {
             spinner(ui, ui.max_rect().center(), 20.0);
             return 0.0;
         };
-        let channels = cx.channels().is_some_and(|c| c.iter().any(|c| c.user_data.is_favorite));
-        if films.is_empty() && shows.is_empty() && episodes.is_empty() && !channels {
+        if films.is_empty() && shows.is_empty() && episodes.is_empty() {
             message(ui, "Your list is empty", "Press + on a movie or show to keep it here for later.", None);
             return 0.0;
         }
@@ -399,7 +398,6 @@ impl Page for MyList {
             row(ui, cx, "Movies", Some(films), CardShape::Poster, false);
             row(ui, cx, "Shows", Some(shows), CardShape::Poster, false);
             row(ui, cx, "Episodes", Some(episodes), CardShape::Wide, true);
-            super::live::on_now_row(ui, cx, "Channels", |c| c.user_data.is_favorite, 100);
             ui.add_space(30.0);
         });
         output.state.clamped_offset().y
