@@ -62,4 +62,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 sed "s/@VERSION@/$version/" apple/Info-xtool.plist > apple/build/Info-xtool.plist
 
 cd apple
+LUMEN_IOS_SDK=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
+[ -n "$LUMEN_IOS_SDK" ] || LUMEN_IOS_SDK=$(readlink -f "$sdk" | sed 's/.*iPhoneOS\([0-9.]*\)\.sdk/\1/')
+export LUMEN_IOS_SDK
 if [ "${1:-}" = install ]; then xtool dev run --configuration release; else xtool dev build --configuration release; fi
