@@ -152,7 +152,7 @@ android/build.sh
 
 `apple/` is the app for iPhone and iPad (iOS 17 or newer) and Apple TV (tvOS 18 or newer), written in SwiftUI. Both play
 the original file: the iPhone with mpv, the Apple TV with Apple's own player and FFmpeg in front of it. It is not in the
-releases, so you build it and put it on your device yourself. You need a Mac with Xcode and its iOS or tvOS
+releases, so you build it and put it on your device yourself. You need a Mac with Xcode 26 or newer and its iOS or tvOS
 platform, and `brew install xcodegen`. This makes the project:
 
 ```bash

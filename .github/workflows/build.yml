@@ -106,7 +106,8 @@ jobs:
 
   # Not in the releases yet: this only shows whether the iPhone and Apple TV app builds.
   apple:
-    runs-on: macos-15
+    # The player for Apple TV needs Xcode 26.
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
