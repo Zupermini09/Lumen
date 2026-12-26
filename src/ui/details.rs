@@ -171,6 +171,7 @@ impl Details {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let target = self.target().unwrap_or_else(|| item.clone());
+            cx.prepare(&target);
             let verb = if target.progress().is_some() { "Resume" } else { "Play" };
             let text = if item.is("Series") { format!("{verb} {}", target.episode_code().unwrap_or_default()) } else { verb.to_owned() };
             if primary_button(ui, icon::PLAY, text.trim()).clicked() {

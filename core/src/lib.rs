@@ -2,6 +2,7 @@
 
 pub mod jellyfin;
 mod redact;
+pub mod relay;
 pub mod video;
 
 pub use redact::redact;

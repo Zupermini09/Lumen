@@ -26,8 +26,9 @@ use crate::jellyfin::{ApiError, AuthResult, Client, Item, User};
 use crate::player::Engines;
 use crate::player::render::VideoRenderer;
 use crate::probe::Screenshot;
-use crate::session::Picks;
+use crate::session::{Picks, first_request};
 use images::Images;
+use lumen_core::relay::Relay;
 use loader::Loader;
 use player::{Exit, PlayerPage};
 use signin::SignIn;
@@ -50,6 +51,8 @@ pub enum Action {
 pub struct Cx {
     pub ctx: egui::Context,
     pub client: Client,
+    /// Gets films ready before Play is pressed.
+    pub relay: Relay,
     pub images: Images,
     pub settings: Settings,
     pub engines: Arc<Engines>,
@@ -66,6 +69,13 @@ pub struct Cx {
 impl Cx {
     pub fn picks_for(&self, item: &Item) -> Picks {
         self.picks.get(&item.id).cloned().unwrap_or_default()
+    }
+
+    /// The viewer is looking at this and may well play it: have the server and the start of the file ready.
+    pub fn prepare(&self, item: &Item) {
+        if item.playable() {
+            self.relay.prepare(&self.client, first_request(item, self.settings.max_bitrate, &self.picks_for(item)));
+        }
     }
 
     pub fn load<T: Send + 'static>(&self, fetch: impl FnOnce(&Client) -> Result<T, ApiError> + Send + 'static) -> Loader<T> {
@@ -277,6 +287,7 @@ impl Main {
             ctx: ctx.clone(),
             images: Images::new(ctx, config::cache_dir()),
             engines: Arc::new(Engines::default()),
+            relay: Relay::start(),
             actions: Vec::new(),
             libraries: Vec::new(),
             picks: HashMap::new(),

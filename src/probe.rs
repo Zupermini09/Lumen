@@ -2,6 +2,7 @@
 //! system to prove that the players load and deliver pictures.
 //!
 //! Options: --engine vlc|mpv, --software, --hdr, --start <ms>, --seconds <n>
+//!          --relay  read through Lumen's own relay, --ready also after giving it time to prepare
 //!          --screenshot <file.png>  play in a window and save what it shows
 //!
 //! `lumen --screenshot <file.png>` alone does that with the normal window.
@@ -39,6 +40,11 @@ pub fn run() -> Option<i32> {
     // The real size, as the server would tell it: decoders round up to whole blocks.
     let size = value("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
     let (width, height) = size.unwrap_or_default();
+    let relay = (has("--relay") || has("--ready")).then(lumen_core::relay::Relay::start);
+    let url = relay.as_ref().map_or(url.clone(), |r| r.address(&url));
+    if has("--ready") {
+        std::thread::sleep(Duration::from_secs(2));
+    }
     let transfer = if has("--hdr") { Transfer::Pq } else { Transfer::Sdr };
     let request = OpenRequest {
         url,
@@ -50,6 +56,7 @@ pub fn run() -> Option<i32> {
         rate: 1.0,
     };
     let hint = request.video.unwrap_or_default();
+    let begin = Instant::now();
     let playback = match engine.open(&request, sink.clone()) {
         Ok(playback) => playback,
         Err(reason) => {
@@ -63,7 +70,6 @@ pub fn run() -> Option<i32> {
     let seconds = value("--seconds").and_then(|s| s.parse().ok()).unwrap_or(4);
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut first = None;
-    let begin = Instant::now();
     let mut layout = None;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use lumen_core::jellyfin::{Client, Filter, ImageRef, Item, Sort};
 
-use crate::{Account, Device, Result};
+use crate::{Account, Device, Result, Trouble};
 
 /// Widths of the pictures asked for. Few of them, so that they are found in the cache again.
 const POSTER: u32 = 480;
@@ -94,6 +94,24 @@ pub struct Details {
     pub versions: Vec<Version>,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Front {
+    pub libraries: Vec<Card>,
+    pub next: Vec<Card>,
+    pub latest: Vec<Shelf>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct TitlePage {
+    pub details: Details,
+    pub similar: Vec<Card>,
+    pub seasons: Vec<Card>,
+    /// The episode to go on with, for a show.
+    pub next: Option<Card>,
+    /// The show an episode is from.
+    pub show: Option<Card>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum Order {
     #[default]
@@ -138,7 +156,7 @@ fn length(ms: i64) -> Option<String> {
 pub(crate) fn card(client: &Client, item: &Item) -> Card {
     let url = |image: Option<ImageRef>, width| image.map(|i| client.image_url(&i, width));
     let year = if item.is("Episode") { String::new() } else { item.years() };
-    let facts = [Some(year), item.official_rating.clone(), (!item.is_folder).then(|| length(item.runtime_ms())).flatten()];
+    let facts = [Some(year), item.age().map(str::to_owned), (!item.is_folder).then(|| length(item.runtime_ms())).flatten()];
     Card {
         id: item.id.clone(),
         kind: item.kind.clone(),
@@ -168,8 +186,8 @@ pub(crate) fn card(client: &Client, item: &Item) -> Card {
     }
 }
 
-/// What was started, what comes next, then things not seen yet: each show once.
-fn up_next(sources: [Vec<Item>; 3]) -> Vec<Item> {
+/// What was started, then the next episodes: each show once.
+fn up_next(sources: [Vec<Item>; 2]) -> Vec<Item> {
     let show = |i: &Item| i.series_id.clone().unwrap_or_else(|| i.id.clone());
     let mut items: Vec<Item> = Vec::new();
     for item in sources.into_iter().flatten() {
@@ -205,16 +223,53 @@ impl Catalog {
         Ok(self.client.libraries()?.iter().filter(|i| !hidden(i)).map(|i| card(&self.client, i)).collect())
     }
 
-    /// For the front page: what to go on with, then things not seen yet.
+    /// For the front page: what to go on with.
     pub fn up_next(&self) -> Result<Vec<Card>> {
-        let (resume, next, featured) = std::thread::scope(|s| {
+        let (resume, next) = std::thread::scope(|s| {
             let next = s.spawn(|| self.client.next_up());
-            let featured = s.spawn(|| self.client.featured());
-            (self.client.continue_watching(), next.join(), featured.join())
+            (self.client.continue_watching(), next.join())
         });
-        // Only the first has to work; the others are extras.
-        let rest = |list: std::thread::Result<lumen_core::jellyfin::Result<Vec<Item>>>| list.ok().and_then(|l| l.ok()).unwrap_or_default();
-        Ok(self.cards(&up_next([resume?, rest(next), rest(featured)])))
+        // Only the first has to work.
+        let items = up_next([resume?, next.ok().and_then(|l| l.ok()).unwrap_or_default()]);
+        // Every show with its own picture, not with a still from the episode.
+        Ok(items.iter().map(|i| Card { wide: i.show_wide().map(|p| self.client.image_url(&p, WIDE)), ..card(&self.client, i) }).collect())
+    }
+
+    /// The whole front page. Asks for everything at the same time, so it takes as long as the slowest answer.
+    pub fn front(&self) -> Result<Front> {
+        std::thread::scope(|s| {
+            let next = s.spawn(|| self.up_next());
+            let libraries = self.libraries()?;
+            let asked = libraries.iter().map(|library| (library.name.clone(), library.id.clone())).map(|(name, id)| (name, s.spawn(move || self.latest(id))));
+            let asked: Vec<_> = asked.collect();
+            let latest = asked.into_iter().filter_map(|(name, cards)| {
+                let cards = cards.join().ok()?.ok()?;
+                (!cards.is_empty()).then(|| Shelf { title: format!("New in {name}"), cards })
+            });
+            let latest = latest.collect();
+            let next = next.join().unwrap_or_else(|_| Err(Trouble::Other { reason: "Something went wrong inside Lumen.".into() }))?;
+            Ok(Front { libraries, next, latest })
+        })
+    }
+
+    /// Everything on the page of a film, a show or an episode, asked for at the same time.
+    pub fn title(&self, title: Card) -> Result<TitlePage> {
+        let id = || title.id.clone();
+        let show = title.kind == "Series";
+        std::thread::scope(|s| {
+            let similar = s.spawn(|| self.similar(id()).unwrap_or_default());
+            let seasons = s.spawn(|| if show { self.seasons(id()) } else { Ok(Vec::new()) });
+            let next = s.spawn(|| if show { self.next_episode(id()).ok().flatten() } else { None });
+            let of = title.series_id.as_ref().filter(|_| title.kind == "Episode");
+            let series = s.spawn(move || of.and_then(|series| self.client.item(series).ok()).map(|i| card(&self.client, &i)));
+            Ok(TitlePage {
+                details: self.details(id())?,
+                similar: similar.join().unwrap_or_default(),
+                seasons: seasons.join().unwrap_or_else(|_| Ok(Vec::new()))?,
+                next: next.join().ok().flatten(),
+                show: series.join().ok().flatten(),
+            })
+        })
     }
 
     pub fn latest(&self, library: String) -> Result<Vec<Card>> {
@@ -324,7 +379,7 @@ mod tests {
     fn every_show_stands_there_once() {
         let episode = |id: &str| Item { id: id.into(), series_id: Some("show".into()), ..Default::default() };
         let film = |id: &str| Item { id: id.into(), ..Default::default() };
-        let ids: Vec<String> = up_next([vec![episode("e1"), film("a")], vec![episode("e2")], vec![film("a"), film("b")]]).into_iter().map(|i| i.id).collect();
+        let ids: Vec<String> = up_next([vec![episode("e1"), film("a")], vec![episode("e2"), film("b")]]).into_iter().map(|i| i.id).collect();
         assert_eq!(ids, ["e1", "a", "b"]);
     }
 }

@@ -1,30 +1,39 @@
 import SwiftUI
 
-private struct Front {
-    var libraries: [Card]
-    var next: [Card]
-    var latest: [Shelf]
-}
-
 /// The front page: large art, what to go on with, and what is new.
 struct Home: View {
+    @Environment(Session.self) private var session
+
     var body: some View {
-        Loaded { catalog in
-            let libraries = try catalog.libraries()
-            let latest = libraries.compactMap { library in (try? catalog.latest(library: library.id)).map { Shelf(title: "New in \(library.name)", cards: $0) } }
-            return Front(libraries: libraries, next: try catalog.upNext(), latest: latest.filter { !$0.cards.isEmpty })
-        } content: { front in FrontPage(front: front) }
+        Loaded(old: session.front) { try $0.front() } content: { front in FrontPage(front: front) }
     }
 }
 
 private struct FrontPage: View {
-    @Environment(\.play) private var play
+    @Environment(\.play) private var start
+    @Environment(\.old) private var old
     @Environment(Model.self) private var model
+    @Environment(Session.self) private var session
     let front: Front
     @State private var shown: String?
     /// The remote is on one of the lower shelves, or the page is scrolled down.
     @State private var low = false
+    @State private var asking = false
 
+    /// From a page of last time only after asking how far it is by now: it may have gone on in another room.
+    private var play: PlayAction {
+        guard old else { return start }
+        return PlayAction { [start, session] wanted in
+            // A second press while it asks changes nothing.
+            guard !asking else { return }
+            asking = true
+            Task {
+                let now = try? await session.ask { try $0.details(id: wanted.card.id).card }
+                asking = false
+                start.start(Play(card: now ?? wanted.card, from: now?.resumeMs ?? wanted.from, version: wanted.version))
+            }
+        }
+    }
     private var top: [Card] { front.next.isEmpty ? front.latest.first?.cards ?? [] : front.next }
     private var card: Card? { top.first { $0.id == shown } ?? top.first }
 
@@ -44,11 +53,20 @@ private struct FrontPage: View {
             }
             .padding(.bottom, 40).scrolled($low)
         }
+        .environment(\.play, play)
         .background(alignment: .top) {
             Backdrop(address: card?.backdrop ?? card?.wide ?? card?.poster).behind()
                 .opacity(low ? 0.2 : 1).animation(.easeInOut(duration: 0.4), value: low)
         }
         .background(.black)
+        // A press on it plays at once, so it is made ready as soon as someone stays on it.
+        .task(id: [card?.id, old ? "old" : nil, card.map { "\($0.resumeMs)" }]) {
+            guard !old, let card, front.next.contains(card), (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            session.ahead.prepare(card, model.store.quality)
+        }
+        .onChange(of: old ? nil : front, initial: true) { _, new in if let new { Kept.keep(new, session.account.userId) } }
+        // So that the art changes at once when the next one is chosen.
+        .task(id: old) { if !old { for card in top.prefix(6).dropFirst() { if let art = card.backdrop ?? card.wide { await Pictures.fetch(art) } } } }
         .onChange(of: card?.backdrop ?? card?.wide, initial: true) { _, art in if let art { model.store.picture = art } }
         #if os(iOS)
         .toolbar {
@@ -90,8 +108,10 @@ private struct Grid: View {
     var more: () -> Void = {}
 
     var body: some View {
+        // Early enough that the end is not seen.
+        let near = Set(cards.suffix(24).prefix(1).map(\.id) + cards.suffix(1).map(\.id))
         LazyVGrid(columns: [GridItem(.adaptive(minimum: Room.tv ? Room.poster : 100), spacing: Room.gap, alignment: .top)], spacing: Room.tv ? 50 : 20) {
-            ForEach(cards) { card in Tile(card: card, fills: !Room.tv).onAppear { if card.id == cards.last?.id { more() } } }
+            ForEach(cards) { card in Tile(card: card, fills: !Room.tv).onAppear { if near.contains(card.id) { more() } } }
         }
         .padding(.horizontal, Room.side).reachable()
     }
@@ -128,6 +148,7 @@ struct Library: View {
         #endif
         .onAppear { if total < 0 { load() } }
         .onChange(of: choice) { restart() }
+        .onChange(of: session.changes) { refresh() }
     }
 
     private var sort: some View {
@@ -149,6 +170,16 @@ struct Library: View {
         trouble = nil
         busy = false
         load()
+    }
+
+    /// Something was watched: the same cards again, with what is true about them now.
+    private func refresh() {
+        guard total >= 0, !cards.isEmpty, !busy else { return }
+        let (card, choice, count, mine) = (card, choice, UInt32(cards.count), round)
+        Task {
+            guard let page = try? await session.ask({ try $0.children(parent: card, choice: choice, start: 0, limit: count) }), mine == round, cards.count == Int(count) else { return }
+            (cards, total) = (page.cards, Int(page.total))
+        }
     }
 
     private func load() {
@@ -224,7 +255,7 @@ struct Settings: View {
     @Environment(Model.self) private var model
     @Environment(Session.self) private var session
 
-    static let qualities = [(0, "Original"), (20_000_000, "20 Mbit/s"), (10_000_000, "10 Mbit/s"), (5_000_000, "5 Mbit/s"), (2_500_000, "2.5 Mbit/s")]
+    static let qualities = [(0, "Original"), (20_000_000, "High, 20 Mbit/s"), (10_000_000, "Good, 10 Mbit/s"), (5_000_000, "Medium, 5 Mbit/s"), (2_500_000, "Low, 2.5 Mbit/s")]
 
     var body: some View {
         @Bindable var store = model.store

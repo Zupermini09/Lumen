@@ -231,7 +231,7 @@ pub fn meta_line(ui: &mut Ui, item: &Item, color: Color32) {
             ui.add_space(17.0);
             add(ui, &format!("{rating:.1}"));
         }
-        if let Some(rating) = item.official_rating.as_deref().filter(|r| !r.is_empty()) {
+        if let Some(rating) = item.age() {
             tag(ui, rating);
         }
     });
@@ -416,7 +416,8 @@ pub fn track_choice(ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bo
     if selected {
         ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, icon::CHECK, Weight::Line.font(15.0), TEXT);
     }
-    ui.painter().galley(pos2(rect.left() + 38.0, rect.top() + 4.0), name_line, TEXT);
+    let top = if detail.is_empty() { rect.center().y - name_line.size().y / 2.0 } else { rect.top() + 4.0 };
+    ui.painter().galley(pos2(rect.left() + 38.0, top), name_line, TEXT);
     ui.painter().galley(pos2(rect.left() + 38.0, rect.top() + 24.0), detail, DIM);
     let clicked = response.clicked();
     if clicked {
@@ -548,7 +549,8 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, item: &Item, shape: CardShape, width: f32,
         ui.painter().rect_filled(bar.expand(3.0), 5.0, black(0.38));
         progress_bar(ui.painter(), bar, progress);
     }
-    if item.user_data.played {
+    // Someone who is watching it again is not done with it.
+    if item.user_data.played && item.progress().is_none() {
         badge(ui, rect, icon::CHECK);
     }
     if plays && lift > 0.0 {

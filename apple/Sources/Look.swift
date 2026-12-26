@@ -119,11 +119,21 @@ struct Picture: View {
     var fallback = ""
     var font = Font.text(Room.tv ? 24 : 15, .medium)
 
+    @State private var image: UIImage?
+    @State private var shown: String?
+
     var body: some View {
-        AsyncImage(url: address.flatMap { URL(string: $0) }, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
-            if let image = phase.image { image.resizable().scaledToFill() } else {
+        ZStack {
+            if let image = shown == address ? image : Pictures.at(address) { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } else {
                 Color.raised.overlay { Text(fallback).font(font).foregroundStyle(Color.dim).multilineTextAlignment(.center).padding(8) }
             }
+        }
+        .task(id: address) {
+            guard let address, shown != address else { return }
+            // Pictures that are there already do not fade in again.
+            if let known = Pictures.at(address) { (image, shown) = (known, address); return }
+            guard let new = await Pictures.get(address), !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { (image, shown) = (new, address) }
         }
     }
 }
@@ -152,15 +162,8 @@ struct Backdrop: View {
             .task(id: address) {
                 // While the remote runs along the shelf the picture stays.
                 if image != nil, (try? await Task.sleep(for: .milliseconds(160))) == nil { return }
-                guard let url = address.flatMap({ URL(string: $0) }) else { image = nil; return }
-                // A server that is busy making the picture smaller may fail the first time.
-                for _ in 0..<3 {
-                    if let (data, _) = try? await URLSession.shared.data(from: url), let new = await UIImage(data: data)?.byPreparingForDisplay() {
-                        if !Task.isCancelled { image = new }
-                        return
-                    }
-                    if (try? await Task.sleep(for: .seconds(2))) == nil { return }
-                }
+                guard let address else { image = nil; return }
+                if let new = await Pictures.get(address), !Task.isCancelled { image = new }
             }
     }
 }
@@ -171,7 +174,7 @@ struct Facts: View {
         HStack(spacing: Room.tv ? 22 : 12) {
             ForEach(Array(card.facts.enumerated()), id: \.offset) { Text($0.element) }
             if let rating = card.rating {
-                HStack(spacing: Room.tv ? 8 : 5) { Image(systemName: "star.fill").imageScale(.small); Text(String(format: "%.1f", rating)) }
+                HStack(spacing: Room.tv ? 8 : 5) { Image(systemName: "star.fill").imageScale(.small).accessibilityHidden(true); Text(String(format: "%.1f", rating)) }
             }
         }
         .font(.text(Room.tv ? 26 : 14)).foregroundStyle(Color.ink.opacity(0.85)).lineLimit(1)

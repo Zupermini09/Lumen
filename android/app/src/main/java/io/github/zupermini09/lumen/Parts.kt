@@ -228,7 +228,8 @@ fun Tile(card: Card, wide: Boolean, modifier: Modifier = Modifier, fill: Boolean
             Picture(if (wide) card.wide ?: card.poster else card.poster ?: card.wide, Modifier.fillMaxSize(), card.headline)
             card.progress?.let { Bar(it, Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth()) }
             val corner = Modifier.align(Alignment.TopEnd).padding(8.dp)
-            if (card.played && card.kind != "Person") Box(corner.background(Glass, CircleShape).size(24.dp), Alignment.Center) { Icon(Icons.Rounded.Check, "Watched", Modifier.size(16.dp), Ink) }
+            // Someone who is watching it again is not done with it.
+            if (card.played && card.progress == null && card.kind != "Person") Box(corner.background(Glass, CircleShape).size(24.dp), Alignment.Center) { Icon(Icons.Rounded.Check, "Watched", Modifier.size(16.dp), Ink) }
             else if (card.unwatched > 0 && card.kind == "Series") Box(corner.background(Glass, CircleShape).padding(horizontal = 9.dp, vertical = 2.dp)) { Say("${card.unwatched}", size = 12.sp, weight = FontWeight.SemiBold) }
         }
         Spacer(Modifier.height(6.dp))

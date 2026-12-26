@@ -116,7 +116,7 @@ impl PlayerPage {
         let id = item.id.clone();
         let episode = item.clone();
         let picks = cx.picks_for(&item);
-        let session = Session::new(cx.client.clone(), cx.engines.clone(), reporter, &cx.settings, (item, start_ms, picks), move || ctx.request_repaint());
+        let session = Session::new((cx.client.clone(), cx.relay.clone()), cx.engines.clone(), reporter, &cx.settings, (item, start_ms, picks), move || ctx.request_repaint());
         Self {
             session,
             settings: cx.settings.clone(),
@@ -457,9 +457,9 @@ impl PlayerPage {
             let since = *self.waiting.get_or_insert_with(Instant::now);
             spinner(ui, area.center(), if taken { 40.0 } else { 24.0 });
             // When it takes long, say what it is waiting for.
-            if let Some((engine, converted)) = self.session.opening().filter(|_| since.elapsed().as_secs() >= 4) {
-                let text = if converted { "The server is converting this video".to_owned() } else { format!("Opening with {}", engine.name()) };
-                let galley = layout(ui, &text, Weight::Medium, 15.0, white(0.8), area.width() - 60.0, 1);
+            if let Some((_, converted)) = self.session.opening().filter(|_| since.elapsed().as_secs() >= 4) {
+                let text = if converted { "The server is getting this video ready" } else { "Still opening" };
+                let galley = layout(ui, text, Weight::Medium, 15.0, white(0.8), area.width() - 60.0, 1);
                 ui.painter().galley(pos2(area.center().x - galley.size().x / 2.0, area.center().y + 58.0), galley, TEXT);
             }
         } else {
@@ -969,6 +969,7 @@ impl PlayerPage {
         let knows_credits = self.session.segments.iter().any(|s| s.kind == "Outro");
         let near_end = length > 0 && (credits || (!knows_credits && now > length - 25_000));
         if near_end && !self.stay && let Some(next) = self.next.get().and_then(|n| n.clone()) {
+            cx.prepare(&next);
             let since = *self.countdown.get_or_insert_with(Instant::now);
             let left = COUNTDOWN - since.elapsed().as_secs_f32();
             let counting = self.settings.autoplay_next && !self.session.paused();

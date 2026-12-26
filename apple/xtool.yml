@@ -10,3 +10,7 @@ resources:
   - ../assets/fonts/Inter-SemiBold.otf
   - ../assets/fonts/InterDisplay-SemiBold.ttf
   - ../assets/fonts/InterDisplay-Bold.ttf
+  - Streamyfin/Fonts/NotoSans-Regular.ttf
+  - Streamyfin/Fonts/NotoSansArabic-Regular.ttf
+  - Streamyfin/Fonts/NotoSansHebrew-Regular.ttf
+  - Streamyfin/Fonts/NotoSansCJKsc-Regular.otf

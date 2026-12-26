@@ -21,7 +21,12 @@ struct Main: View {
     @State private var play: Play?
     @State private var tab = "home"
     /// On a TV they stand next to Home in the bar at the top.
-    @State private var libraries: [Card] = []
+    @State private var libraries: [Card]
+
+    init(session: Session) {
+        self.session = session
+        _libraries = State(initialValue: session.front?.libraries ?? [])
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -102,6 +107,8 @@ struct Loaded<Value, Content: View>: View {
     @Environment(Model.self) private var model
     @Environment(Session.self) private var session
     var key = AnyHashable(0)
+    /// To show until the server has answered.
+    var old: Value?
     let question: (Catalog) throws -> Value
     @ViewBuilder let content: (Value) -> Content
     @State private var value: Value?
@@ -113,7 +120,7 @@ struct Loaded<Value, Content: View>: View {
 
     var body: some View {
         Group {
-            if let value { content(value) } else { Waiting(trouble: trouble) { trouble = nil; tries += 1 } }
+            if let value = value ?? (trouble == nil ? old : nil) { content(value).environment(\.old, self.value == nil) } else { Waiting(trouble: trouble) { trouble = nil; tries += 1 } }
         }
         .task(id: [key, AnyHashable(session.changes), AnyHashable(tries)]) {
             // Coming back to a page starts this too; it should then be as it was left.
@@ -149,7 +156,7 @@ struct Tile: View {
             .tile().focused($focused).accessibilityLabel(name).contextMenu { Marks(card: card, details: starts) }
             .padding(.bottom, Room.tv ? 14 : 0)
             Text(name).font(.text(Room.tv ? 26 : 14, .medium)).foregroundStyle(Color.ink)
-            Text(ofShow ? ([card.code].compactMap { $0 } + card.facts.suffix(1)).joined(separator: "  ") : card.subtitle).font(.text(Room.tv ? 22 : 13)).foregroundStyle(Color.dim)
+            Text(line).font(.text(Room.tv ? 22 : 13)).foregroundStyle(Color.dim)
         }
         .lineLimit(1).frame(width: fills ? nil : width)
         .onChange(of: focused) { _, on in if on { onFocus(card) } }
@@ -159,6 +166,11 @@ struct Tile: View {
     private static let shelves: Set = ["CollectionFolder", "UserView", "BoxSet", "Folder", "Playlist", "Genre", "Person", "MusicAlbum", "MusicArtist", "PhotoAlbum"]
 
     private var name: String { ofShow ? card.name : card.headline }
+    /// "S1 E3, 19 min left" for what was started, else what it is.
+    private var line: String {
+        if let left = card.left { return [card.code, left].compactMap { $0 }.joined(separator: ", ") }
+        return ofShow ? ([card.code].compactMap { $0 } + card.facts.suffix(1)).joined(separator: "  ") : card.subtitle
+    }
     private var width: CGFloat { wide ? Room.still : Room.poster }
 
     private var art: some View {
@@ -166,10 +178,21 @@ struct Tile: View {
             .overlay { Picture(address: wide ? card.wide ?? card.backdrop ?? card.poster : card.poster, fallback: card.name) }
             .overlay(alignment: .bottom) { if let progress = card.progress { Bar(progress: progress).padding(10) } }
             .overlay(alignment: .topTrailing) {
-                if card.played { Image(systemName: "checkmark").font(.system(size: Room.tv ? 20 : 12, weight: .bold)).padding(Room.tv ? 11 : 7).glass(Circle()).padding(8) }
+                // Someone who is watching it again is not done with it.
+                if card.played, card.progress == nil { Image(systemName: "checkmark").font(.system(size: Room.tv ? 20 : 12, weight: .bold)).padding(Room.tv ? 11 : 7).glass(Circle()).padding(8).accessibilityLabel("Watched") }
                 else if card.unwatched > 0 { Text("\(card.unwatched)").font(.text(Room.tv ? 22 : 13, .semibold)).padding(.horizontal, Room.tv ? 14 : 9).padding(.vertical, Room.tv ? 6 : 4).glass().padding(8) }
             }
             .clipShape(RoundedRectangle(cornerRadius: Room.tv ? 24 : 16, style: .continuous))
+    }
+}
+
+extension Card {
+    /// "1 h 5 min left" of what was started and not finished.
+    var left: String? {
+        guard progress != nil, lengthMs > resumeMs else { return nil }
+        let minutes = max(1, (lengthMs - resumeMs + 30_000) / 60_000)
+        let words = minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+        return words + " left"
     }
 }
 

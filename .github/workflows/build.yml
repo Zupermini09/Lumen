@@ -113,11 +113,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: brew install xcodegen
       - run: apple/build.sh sim
-      - run: xcodebuild -quiet -project Lumen.xcodeproj -target Lumen -sdk iphonesimulator ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - run: xcodebuild -quiet -project Lumen.xcodeproj -scheme Lumen -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
         working-directory: apple
       # Also when the one for iPhone fails, to see all errors at once.
       - if: ${{ !cancelled() }}
-        run: xcodebuild -quiet -project Lumen.xcodeproj -target LumenTV -sdk appletvsimulator ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild -quiet -project Lumen.xcodeproj -scheme LumenTV -destination 'generic/platform=tvOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
         working-directory: apple
 
   windows:

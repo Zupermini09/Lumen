@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 
 /** Bits per second, and what to call it. */
-val QUALITIES = listOf(0L to "Original", 20_000_000L to "20 Mbit/s", 10_000_000L to "10 Mbit/s", 5_000_000L to "5 Mbit/s", 2_500_000L to "2.5 Mbit/s")
+val QUALITIES = listOf(0L to "Original", 20_000_000L to "High, 20 Mbit/s", 10_000_000L to "Good, 10 Mbit/s", 5_000_000L to "Medium, 5 Mbit/s", 2_500_000L to "Low, 2.5 Mbit/s")
 
 val SUBTITLE_SIZES = listOf(0.75f to "Small", 1f to "Normal", 1.3f to "Large", 1.6f to "Very large")
 

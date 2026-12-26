@@ -4,3 +4,5 @@ cdylib_name = "lumen_mobile"
 
 [bindings.swift]
 module_name = "LumenCore"
+# The front page is kept on the device.
+generate_codable_conformance = true

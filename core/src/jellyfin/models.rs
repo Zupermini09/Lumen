@@ -213,6 +213,18 @@ impl Item {
         }
     }
 
+    /// "PG-13", or "15" where the server says "NO-15": the country in front helps nobody.
+    pub fn age(&self) -> Option<&str> {
+        let rating = self.official_rating.as_deref()?.trim();
+        let age = match rating.split_once('-') {
+            // American ratings look the same but are whole words.
+            Some(("TV" | "PG" | "NC", _)) => rating,
+            Some((land, age)) if land.len() == 2 && land.bytes().all(|b| b.is_ascii_uppercase()) && !age.is_empty() => age,
+            _ => rating,
+        };
+        Some(age).filter(|a| !a.is_empty())
+    }
+
     /// "2019", or "2019 - 2023" / "2019 - Now" for shows.
     pub fn years(&self) -> String {
         let Some(start) = self.production_year else { return String::new() };
@@ -244,6 +256,15 @@ impl Item {
             return Some(still);
         }
         self.own("Thumb").or_else(|| self.backdrop()).or_else(|| Some(ImageRef::new(self.parent_thumb_item_id.as_ref()?, "Thumb", self.parent_thumb_image_tag.as_ref()?)))
+    }
+
+    /// The same, but the picture of the show for an episode: stills are chosen by chance and look it.
+    pub fn show_wide(&self) -> Option<ImageRef> {
+        if !self.is("Episode") {
+            return self.wide();
+        }
+        let thumb = || Some(ImageRef::new(self.parent_thumb_item_id.as_ref()?, "Thumb", self.parent_thumb_image_tag.as_ref()?));
+        thumb().or_else(|| self.backdrop()).or_else(|| self.wide())
     }
 
     pub fn backdrop(&self) -> Option<ImageRef> {
@@ -326,6 +347,7 @@ pub struct Stream {
     pub is_default: bool,
     pub is_forced: bool,
     pub is_external: bool,
+    pub is_hearing_impaired: bool,
     pub is_text_subtitle_stream: bool,
 }
 
@@ -334,7 +356,7 @@ impl Stream {
         self.display_title.clone().or(self.title.clone()).or(self.language.clone()).unwrap_or_else(|| "Unknown".into())
     }
 
-    /// "Norwegian" or "Commentary, English" rather than "Dolby Digital - English - 5.1 - Default".
+    /// "Norwegian", "English, for hard of hearing" or "English, Commentary" rather than "SDH - English - SUBRIP - Default".
     fn plain_name(&self) -> String {
         const NOISE: &[&str] = &[
             "dolby digital", "dolby digital+", "dolby digital plus", "dolby truehd", "truehd", "dts", "dts-hd ma", "dts-hd hra", "aac", "ac3", "eac3", "flac",
@@ -352,8 +374,40 @@ impl Stream {
             NOISE.contains(&part.as_str()) || front.is_some_and(|f| NOISE.contains(&f))
         };
         let parts = full.split(" - ").map(str::trim).filter(|p| !sheet(p) && !noise(p) && !same(p, &self.codec) && !same(p, &self.profile));
-        let name = parts.collect::<Vec<_>>().join(", ");
-        if name.is_empty() { full } else { name }
+        let (mut deaf, mut foreign) = (self.is_hearing_impaired, self.is_forced);
+        // The language comes first, what is special about the track after it.
+        let (mut names, mut extras) = (Vec::<String>::new(), Vec::<String>::new());
+        for part in parts {
+            let mut words: Vec<&str> = part.split_whitespace().collect();
+            while let Some(word) = words.last() {
+                match word.trim_matches(['(', ')', '[', ']']).to_lowercase().as_str() {
+                    "sdh" | "cc" => deaf = true,
+                    "forced" => foreign = true,
+                    "impaired" if words.len() > 1 && words[words.len() - 2].trim_start_matches(['(', '[']).eq_ignore_ascii_case("hearing") => {
+                        deaf = true;
+                        words.pop();
+                    }
+                    _ => break,
+                }
+                words.pop();
+            }
+            let part = words.join(" ");
+            let list = if part.to_lowercase().contains("commentary") { &mut extras } else { &mut names };
+            if !part.is_empty() && !list.contains(&part) {
+                list.push(part);
+            }
+        }
+        names.append(&mut extras);
+        if names.is_empty() {
+            names.push(if deaf || foreign { self.language.clone().unwrap_or_else(|| "Unknown".into()) } else { full });
+        }
+        if self.kind == "Subtitle" && deaf {
+            names.push("for hard of hearing".into());
+        }
+        if self.kind == "Subtitle" && foreign {
+            names.push("foreign parts only".into());
+        }
+        names.join(", ")
     }
 
     /// The format by the name on the box: "DTS-HD MA 5.1", "Dolby Digital", "SRT".
@@ -378,16 +432,8 @@ impl Stream {
         };
         let mut text = name.to_owned();
         if self.kind == "Audio" {
-            let speakers = match self.channels {
-                Some(1) => Some("mono"),
-                Some(2) => Some("stereo"),
-                Some(6) => Some("5.1"),
-                Some(7) => Some("6.1"),
-                Some(8) => Some("7.1"),
-                _ => None,
-            };
-            if let Some(speakers) = speakers {
-                text = format!("{text} {speakers}");
+            if let Some(speakers) = self.speakers() {
+                text = format!("{text} {}", speakers.to_lowercase());
             }
             if self.audio_spatial_format.as_deref() == Some("DolbyAtmos") || profile.contains("Atmos") {
                 text += " Atmos";
@@ -396,17 +442,24 @@ impl Stream {
         text.trim().to_owned()
     }
 
-    /// The format and what else sets this track apart.
+    fn speakers(&self) -> Option<&'static str> {
+        Some(match self.channels? {
+            1 => "Mono",
+            2 => "Stereo",
+            6 => "5.1",
+            7 => "6.1",
+            8 => "7.1",
+            _ => return None,
+        })
+    }
+
+    /// What helps to choose: Dolby and DTS stand on people's equipment, AAC and SRT do not.
     fn detail(&self) -> String {
-        let mut parts = vec![self.format()];
-        if self.is_default {
-            parts.push("Default".into());
+        match self.codec.as_deref().unwrap_or_default().to_lowercase().as_str() {
+            _ if self.kind != "Audio" => String::new(),
+            "dts" | "dca" | "truehd" | "eac3" | "ac3" => self.format(),
+            _ => self.speakers().unwrap_or_default().into(),
         }
-        if self.is_external {
-            parts.push("Separate file".into());
-        }
-        parts.retain(|p| !p.is_empty());
-        parts.join("   ")
     }
 
     /// "4K", "1080p" ... by width, so that wide films without black bars still count as what they are.
@@ -493,6 +546,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_episode_can_stand_for_its_show() {
+        let mut item = Item { id: "e".into(), kind: "Episode".into(), ..Default::default() };
+        item.image_tags.insert("Primary".into(), "still".into());
+        assert_eq!(item.show_wide().unwrap().tag, "still");
+        (item.parent_backdrop_item_id, item.parent_backdrop_image_tags) = (Some("s".into()), vec!["backdrop".into()]);
+        assert_eq!(item.show_wide().unwrap().tag, "backdrop");
+        (item.parent_thumb_item_id, item.parent_thumb_image_tag) = (Some("s".into()), Some("thumb".into()));
+        assert_eq!(item.show_wide().unwrap().tag, "thumb");
+        assert_eq!(item.wide().unwrap().tag, "still");
+    }
+
+    #[test]
     fn tracks_have_plain_names() {
         let stream = |index, title: &str, codec: &str| Stream {
             index,
@@ -516,12 +581,18 @@ mod tests {
         let texts: Vec<String> = source.tracks("Audio").into_iter().map(|t| format!("{}: {}", t.name, t.detail)).collect();
         assert_eq!(
             texts,
-            ["Danish: Dolby Digital 5.1   Default", "Commentary, English: AAC 5.1", "English: DTS-HD MA 5.1", "English: AAC 5.1", "SUBRIP: AAC 5.1", "Swedish: AAC 5.1"]
+["Danish: Dolby Digital 5.1", "English, Commentary: 5.1", "English: DTS-HD MA 5.1", "English: 5.1", "SUBRIP: 5.1", "Swedish: 5.1"]
         );
         let subtitle = |index, title: &str| Stream { index, kind: "Subtitle".into(), display_title: Some(title.into()), codec: Some("subrip".into()), ..Default::default() };
         let twice = MediaSource { media_streams: vec![subtitle(1, "Spanish - SUBRIP"), subtitle(2, "Danish - SUBRIP"), subtitle(3, "Spanish - SUBRIP")], ..Default::default() };
         let names: Vec<String> = twice.tracks("Subtitle").into_iter().map(|t| t.name).collect();
         assert_eq!(names, ["Spanish 1", "Danish", "Spanish 2"]);
+        let name = |title: &str| subtitle(1, title).plain_name();
+        assert_eq!(name("SDH - English - SUBRIP"), "English, for hard of hearing");
+        assert_eq!(name("English (SDH) - English - Default - PGSSUB"), "English, for hard of hearing");
+        assert_eq!(name("English - Hearing Impaired - SUBRIP"), "English, for hard of hearing");
+        assert_eq!(name("Norwegian Forced"), "Norwegian, foreign parts only");
+        assert_eq!(Stream { is_forced: true, language: Some("eng".into()), ..subtitle(1, "Forced") }.plain_name(), "eng, foreign parts only");
     }
 
     #[test]
@@ -535,6 +606,15 @@ mod tests {
         assert_eq!(item.headline(), "Show");
         assert_eq!(item.progress(), Some(0.5));
         assert_eq!(item.resume_ms(), 30_000);
+    }
+
+    #[test]
+    fn ages_without_their_country() {
+        let age = |rating: &str| Item { official_rating: Some(rating.into()), ..Default::default() }.age().map(str::to_owned);
+        for (rating, shown) in [("NO-15", "15"), ("DE-FSK-12", "FSK-12"), ("PG-13", "PG-13"), ("TV-MA", "TV-MA"), ("NC-17", "NC-17"), ("R", "R"), ("NO-", "NO-")] {
+            assert_eq!(age(rating).as_deref(), Some(shown));
+        }
+        assert_eq!(age(" "), None);
     }
 
     #[test]

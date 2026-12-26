@@ -85,6 +85,21 @@ pub fn agent() -> Agent {
         .into()
 }
 
+/// For films: keeps more connections open, for longer.
+pub fn media_agent() -> Agent {
+    Agent::config_builder()
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        // Films come in small pieces, and what arrived of one is kept.
+        .timeout_recv_body(Some(Duration::from_secs(20)))
+        .max_idle_connections_per_host(6)
+        .max_idle_age(Duration::from_secs(60))
+        .user_agent(concat!("Lumen/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sort {
     #[default]
@@ -164,6 +179,11 @@ impl Client {
             self.device = name.trim().into();
         }
         self
+    }
+
+    /// Tells one person on one server from another.
+    pub(crate) fn who(&self) -> String {
+        format!("{} {} {}", self.address, self.user_id, self.token)
     }
 
     pub fn host(&self) -> &str {

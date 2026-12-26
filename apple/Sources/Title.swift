@@ -1,14 +1,5 @@
 import SwiftUI
 
-private struct Everything {
-    var details: Details
-    var similar: [Card]
-    var seasons: [Card]
-    var next: Card?
-    /// The show an episode is from.
-    var show: Card?
-}
-
 /// The page about a film, a show or an episode.
 struct Title: View {
     @Environment(\.play) private var play
@@ -18,21 +9,40 @@ struct Title: View {
     /// Whether the remote is on the buttons, or further down where the picture would be in the way.
     @FocusState private var top: Bool
     @State private var low = false
+    @State private var met = false
 
     var body: some View {
-        Loaded(key: AnyHashable(card.id)) { catalog in
-            let show = card.kind == "Series"
-            return Everything(
-                details: try catalog.details(id: card.id), similar: (try? catalog.similar(id: card.id)) ?? [],
-                seasons: show ? try catalog.seasons(series: card.id) : [], next: show ? (try? catalog.nextEpisode(series: card.id)) ?? nil : nil,
-                show: card.kind == "Episode" ? card.seriesId.flatMap { try? catalog.details(id: $0).card } : nil)
-        } content: { all in page(all) }
+        // What the shelf knew about it is there at once.
+        let known = TitlePage(details: Details(card: card, genres: [], credits: [], versions: []), similar: [], seasons: [], next: nil, show: nil)
+        Loaded(key: AnyHashable(card.id), old: known) { try $0.title(title: card) } content: { all in Content(all: all) { page(all, $0, $1) } }
         .background(alignment: .top) { Backdrop(address: card.backdrop ?? card.wide ?? card.poster).behind().opacity(low ? 0.25 : 1).animation(.easeInOut(duration: 0.4), value: low) }
         .background(.black)
     }
 
-    private func page(_ all: Everything) -> some View {
+    /// Keeps a press on "Play" until the server has said where to go on.
+    private struct Content<Page: View>: View {
+        @Environment(\.old) private var old
+        @Environment(\.play) private var play
+        @Environment(Session.self) private var session
+        @Environment(Model.self) private var model
+        let all: TitlePage
+        @ViewBuilder let page: (Bool, @escaping () -> Void) -> Page
+        @State private var pressed = false
+
+        private var first: Card { all.next ?? all.details.card }
+
+        var body: some View {
+            page(old) { if old { pressed = true } else { play(first) } }
+                // Whoever opens this page often plays it, so what the player needs to know is asked for already.
+                .task(id: [first.id, old ? "old" : nil, "\(first.resumeMs)"]) { if !old { session.ahead.prepare(first, model.store.quality) } }
+                .onChange(of: old) { if !old, pressed { pressed = false; play(first) } }
+                .onDisappear { pressed = false }
+        }
+    }
+
+    private func page(_ all: TitlePage, _ old: Bool, _ start: @escaping () -> Void) -> some View {
         let card = all.details.card
+        let first = all.next ?? card
         return ScrollView {
             VStack(alignment: .leading, spacing: Room.tv ? 44 : 26) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -40,13 +50,14 @@ struct Title: View {
                     Text(card.name).font(.display(Room.tv ? 72 : 34))
                     Facts(card: card)
                     HStack(spacing: Room.tv ? 24 : 10) {
-                        if let next = all.next { MainButton(title: "\(next.resumeMs > 0 ? "Resume" : "Play") \(next.code ?? "")", icon: "play.fill") { play(next) } }
-                        else if card.playable { MainButton(title: card.resumeMs > 0 ? "Resume" : "Play", icon: "play.fill") { play(card) } }
+                        if first.playable || old && card.kind == "Series" { MainButton(title: [first.resumeMs > 0 ? "Resume" : "Play", all.next?.code].compactMap { $0 }.joined(separator: " "), icon: "play.fill", act: start) }
                         GlassButton(icon: card.played ? "checkmark.circle.fill" : "checkmark", name: card.played ? "Mark as not watched" : "Mark as watched") { session.mark(card, played: !card.played) }
                         GlassButton(icon: card.favorite ? "minus" : "plus", name: card.favorite ? "Remove from my list" : "Add to my list") { session.mark(card, favorite: !card.favorite) }
                         if let show = all.show { GlassButton(icon: "rectangle.stack", name: "Go to the show") { open(.title(show)) } }
                     }
                     .focused($top).onChange(of: top) { _, on in if Room.tv { low = !on } }
+                    // The page comes in after it opened, and then the system waits for a press before it points at anything.
+                    .task { if Room.tv, !met { met = true; top = true } }
                     if all.details.versions.count > 1 {
                         Menu("Versions") { ForEach(all.details.versions, id: \.id) { version in Button("\(version.name)  \(version.summary)") { play(card, version: version.id) } } }
                     }
@@ -58,6 +69,7 @@ struct Title: View {
                 if !all.details.credits.isEmpty { people(all.details.credits) }
                 if !all.similar.isEmpty { ShelfRow(title: "More like this", cards: all.similar) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .inked().padding(.top, Room.tv ? 160 : 230).padding(.bottom, 60).scrolled($low)
         }
     }

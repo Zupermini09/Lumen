@@ -37,6 +37,7 @@ final class Model {
 
     func signOut(_ reason: String? = nil) {
         let old = session
+        if let old { Kept.forget(old.account.userId) }
         store.account = nil
         session = nil
         notice = reason
@@ -51,13 +52,18 @@ final class Session {
     let account: Account
     @ObservationIgnored let catalog: Catalog
     @ObservationIgnored private(set) var progress: Progress!
+    @ObservationIgnored private(set) var ahead: Ahead!
+    /// The front page as it was last time.
+    @ObservationIgnored let front: Front?
     /// Goes up when something was watched or marked, so that pages load again.
     var changes = 0
 
     init(_ account: Account, _ device: Device) {
         self.account = account
+        front = Kept.front(account.userId)
         catalog = Catalog(account: account, device: device)
         progress = Progress(library: catalog, listener: Saved { [weak self] in self?.changes += 1 })
+        ahead = Ahead(self)
     }
 
     /// The core waits for the server, so that must not happen on the main thread.

@@ -56,7 +56,8 @@ pub struct Wish {
     pub convert: bool,
     /// Bits per second; None for the original.
     pub max_bitrate: Option<i64>,
-    pub abilities: Abilities,
+    /// None for a player that knows every format.
+    pub abilities: Option<Abilities>,
 }
 
 /// A subtitle that the player has to load next to the video.
@@ -82,6 +83,9 @@ pub struct Stream {
     pub audio_position: Option<u32>,
     /// Which subtitle inside the file, counted from 0.
     pub subtitle_position: Option<u32>,
+    /// The same two as FFmpeg numbers them: all streams in the file together.
+    pub audio_stream: Option<i32>,
+    pub subtitle_stream: Option<i32>,
     pub subtitle_file: Option<SubtitleFile>,
     pub has_video: bool,
     /// "1080p H264", "Dolby Digital 5.1": for the curious.
@@ -104,6 +108,11 @@ fn is_text(stream: &Media) -> bool {
 /// Where a stream stands among those of its kind inside the file.
 fn position(source: &MediaSource, kind: &str, index: i32) -> Option<u32> {
     source.streams(kind).filter(|s| !s.is_external).position(|s| s.index == index).map(|p| p as u32)
+}
+
+/// The number of a stream inside the file. The server also counts the files next to it.
+fn inside_file(source: &MediaSource, index: i32) -> i32 {
+    index - source.media_streams.iter().filter(|s| s.is_external && s.index < index).count() as i32
 }
 
 fn summary(source: &MediaSource, audio: Option<i32>) -> String {
@@ -129,7 +138,7 @@ impl Catalog {
             convert: wish.convert,
             audio: wish.audio,
             burn_subtitle: None,
-            abilities: Some(wish.abilities.into()),
+            abilities: wish.abilities.map(Into::into),
         };
         let mut plan = self.client.plan(&request).map_err(trouble)?;
         let audio = wish.audio.or(plan.source.default_audio_stream_index).or_else(|| plan.source.streams("Audio").next().map(|s| s.index));
@@ -161,6 +170,8 @@ impl Catalog {
         Ok(Stream {
             audio_position: audio.filter(|_| !plan.converted).and_then(|i| position(&plan.source, "Audio", i)),
             subtitle_position: inside.and_then(|s| position(&plan.source, "Subtitle", s.index)),
+            audio_stream: audio.filter(|a| !plan.converted && position(&plan.source, "Audio", *a).is_some()).map(|a| inside_file(&plan.source, a)),
+            subtitle_stream: inside.map(|s| inside_file(&plan.source, s.index)),
             subtitle_file,
             audio_tracks: tracks("Audio"),
             subtitle_tracks: tracks("Subtitle"),
@@ -247,5 +258,6 @@ mod tests {
         assert_eq!(position(&source, "Audio", 3), Some(1));
         assert_eq!(position(&source, "Subtitle", 4), Some(0));
         assert_eq!(position(&source, "Subtitle", 0), None);
+        assert_eq!((inside_file(&source, 3), inside_file(&source, 4)), (2, 3));
     }
 }

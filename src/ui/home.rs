@@ -14,6 +14,8 @@ use crate::jellyfin::Item;
 /// How long the pointer has to rest on a title before the page turns to it.
 const REST: f32 = 0.12;
 const TURN: f32 = 0.45;
+/// A title shown for this long may well be played.
+const READY: f32 = 0.5;
 
 pub struct Home {
     featured: Loader<Vec<Item>>,
@@ -22,6 +24,7 @@ pub struct Home {
     latest: Vec<(Item, Loader<Vec<Item>>)>,
     /// What the page is about, by id.
     shown: Option<String>,
+    since: Instant,
     /// The pictures across the window: this one, and the one it takes over from.
     art: Option<String>,
     before: Option<String>,
@@ -30,8 +33,8 @@ pub struct Home {
     resting: Option<(String, Instant)>,
 }
 
-/// What was started, what comes next, then things not seen yet.
-fn shelf(sources: [Option<&Vec<Item>>; 3]) -> Vec<Item> {
+/// What was started, then the next episodes; every show once.
+fn shelf(sources: [Option<&Vec<Item>>; 2]) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for item in sources.into_iter().flatten().flatten() {
         let show = |i: &Item| i.series_id.clone().unwrap_or_else(|| i.id.clone());
@@ -50,6 +53,7 @@ impl Home {
             next: cx.load(|c| c.next_up()),
             latest: Vec::new(),
             shown: None,
+            since: Instant::now(),
             art: None,
             before: None,
             turned: Instant::now(),
@@ -156,7 +160,7 @@ impl Home {
             let rect = rest.expand2(rest.size() * 0.03 * lift);
             ui.painter().add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: black(0.25 + 0.35 * lift) }.as_shape(rect, CARD_RADIUS));
             ui.painter().rect_filled(rect, CARD_RADIUS, SURFACE);
-            let image = item.wide().or_else(|| item.poster());
+            let image = item.show_wide().or_else(|| item.poster());
             if !super::widgets::picture(ui, cx, image.as_ref(), rect, CARD_RADIUS, 0.2, 1.0) && image.is_none() {
                 let name = layout(ui, item.headline(), Weight::Semibold, 15.0, DIM, width - 24.0, 3);
                 ui.painter().galley(rect.center() - name.size() / 2.0, name, DIM);
@@ -241,13 +245,25 @@ impl Page for Home {
         }
         let area = ui.max_rect();
         let waiting = self.resume.get().is_none() || (self.next.get().is_none() && self.next.error().is_none());
-        let items = if waiting { Vec::new() } else { shelf([self.resume.get().map(|v| &*v), self.next.get().map(|v| &*v), self.featured.get().map(|v| &*v)]) };
-        let item = items.iter().find(|i| Some(&i.id) == self.shown.as_ref()).or(items.first()).cloned();
-        self.shown = item.as_ref().map(|i| i.id.clone());
+        let items = if waiting { Vec::new() } else { shelf([self.resume.get().map(|v| &*v), self.next.get().map(|v| &*v)]) };
+        // With nothing to go on with, the page is about something not seen yet.
+        let idea = if waiting { None } else { self.featured.get().and_then(|v| v.first()).cloned() };
+        let item = items.iter().find(|i| Some(&i.id) == self.shown.as_ref()).or(items.first()).cloned().or(idea);
+        let shown = item.as_ref().map(|i| i.id.clone());
+        if self.shown != shown {
+            self.shown = shown;
+            self.since = Instant::now();
+        }
+        if let Some(item) = &item {
+            match READY - self.since.elapsed().as_secs_f32() {
+                left if left > 0.0 => ui.ctx().request_repaint_after_secs(left),
+                _ => cx.prepare(item),
+            }
+        }
         self.paint_art(ui, cx, area, item.as_ref(), scrolled(ui, area));
 
         let output = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if items.is_empty() {
+            if item.is_none() {
                 if waiting || self.featured.loading() {
                     spinner(ui, area.center(), 18.0);
                     ui.add_space(area.height());
@@ -257,13 +273,15 @@ impl Page for Home {
             } else {
                 // The shelf sits at the bottom of the window, with a glimpse of more below.
                 let width = (area.width() * 0.2).clamp(200.0, 380.0).min(area.height() * 0.36);
-                let shelf = CardShape::Wide.height(width) + 58.0 + 16.0 + 36.0 + 26.0;
+                let shelf = if items.is_empty() { 120.0 } else { CardShape::Wide.height(width) + 58.0 + 16.0 + 36.0 + 26.0 };
                 let (above, _) = ui.allocate_exact_size(vec2(ui.available_width(), (area.height() - shelf).max(260.0)), Sense::hover());
                 if let Some(item) = &item {
                     let about = Rect::from_min_max(pos2(above.left(), above.top() + NAV_HEIGHT), above.max - vec2(0.0, 26.0));
                     self.about(ui, cx, about, item);
                 }
-                self.up_next(ui, cx, &items, width);
+                if !items.is_empty() {
+                    self.up_next(ui, cx, &items, width);
+                }
                 ui.add_space(40.0);
             }
             for (library, latest) in &mut self.latest {
@@ -272,7 +290,7 @@ impl Page for Home {
                 let shape = items.map_or(CardShape::Poster, |i| if i.first().is_some_and(|i| i.is("Episode")) { CardShape::Poster } else { CardShape::of(i) });
                 row(ui, cx, &title, items, shape, false);
             }
-            if items.is_empty() && !waiting && self.latest.is_empty() && !cx.libraries.is_empty() {
+            if item.is_none() && !waiting && self.latest.is_empty() && !cx.libraries.is_empty() {
                 ui.painter().text(area.center(), Align2::CENTER_CENTER, "Nothing here yet", Weight::Medium.font(18.0), DIM);
             }
             ui.add_space(30.0);

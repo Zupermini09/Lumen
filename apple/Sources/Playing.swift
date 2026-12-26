@@ -4,11 +4,28 @@ import os
 
 private let log = Logger(subsystem: "io.github.zupermini09.lumen", category: "player")
 
-/// One playback: opens the file, has the server convert it when that does not work, and tells the server how far it is.
+/// One playback: opens the file, falls back on the server when that does not work, and tells the server how far it is.
 @MainActor @Observable
 final class Playing {
+    /// The ways to play something, the best one first. When one does not work, the next one is tried.
+    enum Way: Int {
+        /// The file as it is, with an engine of Lumen's own.
+        case file
+        /// What AVPlayer takes; anything else the server repackages first.
+        case system
+        case converted
+    }
+
     let card: Card
-    @ObservationIgnored let player = AVPlayer()
+    /// What the system's player screen shows: the player for `system` and `converted`, or the one of the engine.
+    private(set) var player: AVPlayer
+    @ObservationIgnored private let system = AVPlayer()
+    @ObservationIgnored private(set) var file: FilePlayer?
+    private(set) var way: Way
+    private(set) var paused = false
+    private(set) var waiting = true
+    /// The next episode follows in the place of this one.
+    @ObservationIgnored var goesOn = false
     @ObservationIgnored private let session: Session
     @ObservationIgnored private var version: String?
 
@@ -20,6 +37,9 @@ final class Playing {
     private(set) var segments: [Segment] = []
     private(set) var next: Card?
     private(set) var line = ""
+    private(set) var pictures: [SubtitlePicture] = []
+    /// Goes up when the screen has to take the same player anew, as its bar lost the place.
+    private(set) var returns = 0
     private(set) var quality: Int
 
     @ObservationIgnored private var lines: [SubtitleLine] = []
@@ -27,8 +47,10 @@ final class Playing {
     @ObservationIgnored private var notice = ""
     @ObservationIgnored private var audio: Int32?
     @ObservationIgnored private var subtitles = Subtitles.suggested
-    @ObservationIgnored private var convert = false
+    /// The subtitle that the engine found inside the file.
+    @ObservationIgnored private var said = ""
     @ObservationIgnored private var reconnects = 0
+    @ObservationIgnored private var since = Date.now
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var others: [Task<Void, Never>] = []
     @ObservationIgnored private var clock: Any?
@@ -48,15 +70,21 @@ final class Playing {
         card = play.card
         position = play.from
         version = play.version
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        player.appliesMediaSelectionCriteriaAutomatically = false
-        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
+        player = system
+        way = play.card.audio || quality > 0 ? .system : .file
+        system.appliesMediaSelectionCriteriaAutomatically = false
+        clock = system.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.follow(time) }
         }
-        watching.append(player.observe(\.timeControlStatus) { [weak self] _, _ in
-            Task { @MainActor in if let self, self.announced { self.tell(.progress) } }
+        watching.append(system.observe(\.timeControlStatus) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.way != .file else { return }
+                self.paused = self.system.timeControlStatus == .paused
+                self.waiting = self.system.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                if self.announced { self.tell(.progress) }
+            }
         })
+        others.append(Task { await guardFile() })
         let card = card
         others.append(Task {
             segments = (try? await session.ask { $0.segments(id: card.id) }) ?? []
@@ -69,16 +97,23 @@ final class Playing {
     /// Asks the server how to play it, and starts at `position`.
     private func open() {
         opening?.cancel()
+        let way = way
+        let old = stream
+        // Another sound or subtitle of a file that is open already does not need a new start.
+        let stays = way == .file && settled && !ended && trouble == nil
         trouble = nil
         ended = false
-        settled = false
-        let wish = Wish(id: card.id, version: version, audioOnly: card.audio, audio: audio, subtitles: subtitles, convert: convert, maxBitrate: quality > 0 ? Int64(quality) : nil, abilities: .here)
-        let old = stream
+        if !stays { (settled, waiting, since) = (false, true, .now) }
+        let first = audio == nil && subtitles == .suggested
+        let wish = Wish(id: card.id, version: version, audioOnly: card.audio, audio: audio, subtitles: subtitles, convert: way == .converted, maxBitrate: quality > 0 ? Int64(quality) : nil, abilities: way == .file ? nil : .here)
         opening = Task {
             do {
-                let new = try await session.ask { catalog in
-                    if let old, old.converted, let name = old.session { try? catalog.stopConversion(session: name) }
-                    return try catalog.stream(wish: wish)
+                let new: Stream
+                if way == .file, first, let ready = await session.ahead.take(card, version) { new = ready } else {
+                    new = try await session.ask { catalog in
+                        if let old, old.converted, let name = old.session { try? catalog.stopConversion(session: name) }
+                        return try catalog.stream(wish: wish)
+                    }
                 }
                 guard !Task.isCancelled, !closed else {
                     // Nobody is waiting for this one any more.
@@ -86,22 +121,108 @@ final class Playing {
                     return
                 }
                 guard let address = URL(string: new.url) else { return give("The server sent an address that does not work.") }
-                log.info("opening, converted: \(new.converted), \(new.summary, privacy: .public)")
-                stream = new
-                show(new.subtitleFile)
-                let item = AVPlayerItem(url: address)
-                let words: [(AVMetadataIdentifier, String)] = [(.commonIdentifierTitle, card.headline), (.iTunesMetadataTrackSubTitle, card.subtitle)]
-                item.externalMetadata = words.map { name, text in
-                    let data = AVMutableMetadataItem()
-                    data.identifier = name
-                    data.value = text as NSString
-                    data.extendedLanguageTag = "und"
-                    return data
+                log.info("opening, \(String(describing: way), privacy: .public), converted: \(new.converted), \(new.summary, privacy: .public)")
+                if way == .file, new.converted || !new.hasVideo {
+                    // The server does not give this file out as it is.
+                    stream = new
+                    self.way = .system
+                    return open()
                 }
-                watch(item)
-                player.replaceCurrentItem(with: item)
+                let same = stays && settled && old?.version == new.version
+                stream = new
+                if !same { said = "" }
+                if way == .file {
+                    if file == nil { file = try engine() }
+                    show(file?.showsFiles == true ? nil : new.subtitleFile)
+                    if same { file?.choose(new); return tell(.progress) }
+                    settled = false
+                    since = .now
+                    file?.open(new, card, at: position)
+                } else {
+                    leaveFile()
+                    show(new.subtitleFile)
+                    start(AVPlayerItem(url: address))
+                }
             } catch {
                 if !Task.isCancelled { give(error.words) }
+            }
+        }
+    }
+
+    private func engine() throws -> FilePlayer {
+        #if os(tvOS)
+        try AetherPlayer { [weak self] in self?.heard($0) }
+        #else
+        try MPVPlayer { [weak self] in self?.heard($0) }
+        #endif
+    }
+
+    private func leaveFile() {
+        file?.close(goesOn: true)
+        file = nil
+        pictures = []
+        if player !== system { player = system }
+    }
+
+    private func start(_ item: AVPlayerItem) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        item.externalMetadata = card.words
+        watch(item)
+        system.replaceCurrentItem(with: item)
+    }
+
+    /// Something happened in the engine.
+    private func heard(_ news: FileNews) {
+        guard !closed, way == .file else { return }
+        switch news {
+        case .open:
+            log.info("the file plays after \(Int(-self.since.timeIntervalSinceNow * 1000)) ms")
+            (settled, waiting, paused) = (true, false, false)
+            tell(announced ? .progress : .start)
+            announced = true
+        case .at(let ms): at(ms)
+        case .turned:
+            paused = file?.paused ?? false
+            if announced { tell(.progress) }
+        case .waiting(let now): waiting = now
+        case .screen(let player):
+            if self.player === player { returns += 1 }
+            self.player = player
+        case .line(let text): said = text; write()
+        case .pictures(let new): pictures = new
+        case .ended: if settled { end() }
+        case .failed(let reason):
+            log.warning("the file does not play: \(reason, privacy: .public)")
+            again(settled)
+        }
+    }
+
+    /// Opens the file once more after it broke off, and leaves it to the server when that is no use.
+    private func again(_ played: Bool) {
+        guard trouble == nil, !ended else { return }
+        settled = false
+        if played, reconnects < 2 { reconnects += 1 } else { way = .system }
+        open()
+    }
+
+    /// An engine that hangs says nothing, so its clock is watched.
+    private func guardFile() async {
+        var last = position, still = 0, good = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            guard way == .file, file != nil, trouble == nil, !ended else { still = 0; continue }
+            if settled, paused || position != last {
+                if !paused { good += 1 }
+                (last, still) = (position, 0)
+                if good >= 60 { (good, reconnects) = (0, 0) }
+                continue
+            }
+            still += 1
+            if still >= (settled ? 20 : 30) {
+                log.warning("the file hangs at \(self.position / 1000) s")
+                (still, good) = (0, 0)
+                again(settled)
             }
         }
     }
@@ -110,7 +231,7 @@ final class Playing {
         if watching.count > 1 { watching.removeLast() }
         watching.append(item.observe(\.status) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self, self.player.currentItem === item else { return }
+                guard let self, self.system.currentItem === item else { return }
                 if item.status == .readyToPlay { await self.ready(item) }
                 if item.status == .failed { self.failed(item.error) }
             }
@@ -123,11 +244,11 @@ final class Playing {
 
     private func ready(_ item: AVPlayerItem) async {
         // The player takes no jump before this moment.
-        if position > 0 { _ = await player.seek(to: CMTime(value: position, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) }
+        if position > 0 { _ = await system.seek(to: CMTime(value: position, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) }
         await choose(item)
-        guard !closed, player.currentItem === item else { return }
+        guard !closed, system.currentItem === item else { return }
         settled = true
-        player.play()
+        system.play()
         // Also after another sound or subtitle was chosen, so that the server remembers it.
         tell(announced ? .progress : .start)
         announced = true
@@ -144,11 +265,22 @@ final class Playing {
     }
 
     private func follow(_ time: CMTime) {
-        guard settled, !ended, time.isNumeric else { return }
-        position = max(0, Int64(time.seconds * 1000))
-        let text = lines.last { $0.start <= position && position < $0.end }?.text ?? notice
+        guard way != .file, time.isNumeric else { return }
+        at(max(0, Int64(time.seconds * 1000)))
+    }
+
+    private func at(_ ms: Int64) {
+        guard settled, !ended else { return }
+        position = ms
+        write()
+        if !paused, Date.now.timeIntervalSince(reported) > 10 { tell(.progress) }
+        // The next episode starts at once when the server was asked for it before.
+        if let next, card.lengthMs > 0, card.lengthMs - ms < 120_000 { session.ahead.prepare(next, quality) }
+    }
+
+    private func write() {
+        let text = lines.last { $0.start <= position && position < $0.end }?.text ?? (said.isEmpty ? notice : said)
         if text != line { line = text }
-        if player.timeControlStatus == .playing, Date.now.timeIntervalSince(reported) > 10 { tell(.progress) }
     }
 
     private func end() {
@@ -174,16 +306,17 @@ final class Playing {
                 try? await Task.sleep(for: .milliseconds(1500))
                 if !Task.isCancelled { open() }
             }
-        } else if convert || card.audio {
+        } else if way == .converted || card.audio {
             give("“\(card.name)” would not play on this device, and neither did what your server made of it. The file may be damaged. Try another one: if that plays, the problem is this file.")
         } else {
-            convert = true
+            way = .converted
             open()
         }
     }
 
     private func give(_ reason: String) {
-        player.replaceCurrentItem(with: nil)
+        leaveFile()
+        system.replaceCurrentItem(with: nil)
         trouble = reason
         if announced { tell(.stop) }
         announced = false
@@ -192,23 +325,38 @@ final class Playing {
     private func tell(_ moment: Moment) {
         guard let stream else { return }
         reported = .now
-        if let seen = player.currentItem?.accessLog()?.events.last {
+        if way != .file, let seen = system.currentItem?.accessLog()?.events.last {
             log.info("at \(self.position / 1000) s: \(seen.numberOfDroppedVideoFrames) frames dropped, \(seen.numberOfStalls) stops, \(Int(seen.observedBitrate / 1_000_000)) Mbit/s of \(Int(seen.indicatedBitrate / 1_000_000)) needed")
         }
-        session.progress.tell(moment: moment, id: card.id, stream: stream, positionMs: position, paused: player.timeControlStatus == .paused)
+        session.progress.tell(moment: moment, id: card.id, stream: stream, positionMs: position, paused: paused)
     }
 
     func again() {
         reconnects = 0
-        convert = false
+        way = first
         open()
     }
+
+    private var first: Way { card.audio || quality > 0 ? .system : .file }
 
     func seek(_ ms: Int64) {
         guard settled else { return }
         position = ms
-        player.seek(to: CMTime(value: ms, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        write()
+        if way == .file { file?.seek(ms) } else { system.seek(to: CMTime(value: ms, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) }
         if announced { tell(.progress) }
+    }
+
+    func toggle() {
+        guard settled else { return }
+        if way == .file { paused ? file?.play() : file?.pause() } else { paused ? system.play() : system.pause() }
+    }
+
+    /// Hands over to the system's own player, which can send the picture to another screen.
+    func leave() {
+        guard way == .file else { return }
+        way = .system
+        open()
     }
 
     /// What else was chosen has to stay chosen, or the server goes back to its own choice.
@@ -220,6 +368,9 @@ final class Playing {
 
     func pick(quality: Int) {
         self.quality = quality
+        // The engine has only the original.
+        way = first
+        settled = settled && way == .file && file != nil && stream?.converted == false
         pick(subtitle: stream?.subtitle)
     }
 
@@ -230,18 +381,20 @@ final class Playing {
         announced = false
         opening?.cancel()
         others.forEach { $0.cancel() }
-        if let clock { player.removeTimeObserver(clock) }
+        file?.close(goesOn: goesOn)
+        file = nil
+        if let clock { system.removeTimeObserver(clock) }
         if let ending { NotificationCenter.default.removeObserver(ending) }
         watching = []
-        player.replaceCurrentItem(with: nil)
+        system.replaceCurrentItem(with: nil)
         if let stream, stream.converted, let name = stream.session { Task { [session] in try? await session.ask { try $0.stopConversion(session: name) } } }
     }
 
     /// AVPlayer cannot take a subtitle file next to a video, so Lumen draws those itself.
     private func show(_ file: SubtitleFile?) {
         lines = []
-        line = ""
         notice = ""
+        write()
         // The server turns every kind of text into this one.
         guard let file, let address = URL(string: file.url.replacingOccurrences(of: "/Stream.ass?", with: "/Stream.srt?").replacingOccurrences(of: "/Stream.vtt?", with: "/Stream.srt?")) else { return }
         others.append(Task {
@@ -281,6 +434,53 @@ final class Playing {
         notice = text
         try? await Task.sleep(for: .seconds(7))
         if notice == text { notice = "" }
+    }
+}
+
+extension Card {
+    /// What the system shows about a film while it plays.
+    var words: [AVMetadataItem] {
+        let words: [(AVMetadataIdentifier, String)] = [(.commonIdentifierTitle, headline), (.iTunesMetadataTrackSubTitle, subtitle)]
+        return words.map { name, text in
+            let data = AVMutableMetadataItem()
+            data.identifier = name
+            data.value = text as NSString
+            data.extendedLanguageTag = "und"
+            return data
+        }
+    }
+}
+
+/// Asks the server how to play what will probably be played next, while the viewer is still choosing.
+@MainActor
+final class Ahead {
+    private weak var session: Session?
+    private var asked: [String: (Task<Stream?, Never>, Date)] = [:]
+
+    init(_ session: Session) { self.session = session }
+
+    func prepare(_ card: Card, _ quality: Int) {
+        // What was chosen for one version would not hold for another.
+        guard card.playable, !card.audio, quality == 0, let session else { return }
+        if let (_, since) = asked[card.id], since.timeIntervalSinceNow > -300 { return }
+        // Only the last few, and nothing that is old.
+        asked = asked.filter { $0.value.1.timeIntervalSinceNow > -300 }
+        let wish = Wish(id: card.id, version: nil, audioOnly: false, audio: nil, subtitles: .suggested, convert: false, maxBitrate: nil, abilities: nil)
+        let task = Task { () -> Stream? in
+            guard let stream = try? await session.ask({ try $0.stream(wish: wish) }) else { return nil }
+            #if os(tvOS)
+            if !stream.converted { AetherPlayer.warm(stream, at: card.resumeMs) }
+            #endif
+            return stream
+        }
+        asked[card.id] = (task, .now)
+    }
+
+    /// Hands it out once: a playback that was over needs a new one.
+    func take(_ card: Card, _ version: String?) async -> Stream? {
+        guard let (task, since) = asked.removeValue(forKey: card.id), since.timeIntervalSinceNow > -600 else { return nil }
+        guard let stream = await task.value, version == nil || version == stream.version else { return nil }
+        return stream
     }
 }
 

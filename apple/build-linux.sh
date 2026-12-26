@@ -20,11 +20,11 @@ out=$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":
 
 rm -rf apple/Generated apple/build
 framework=apple/build/LumenCoreFFI.xcframework
-mkdir -p apple/Generated "$framework/ios-arm64/Headers"
+mkdir -p apple/Generated "$framework/ios-arm64/Headers/LumenCoreFFI"
 cargo run -q -p lumen-mobile --features bindgen --bin uniffi-bindgen -- generate "$out/debug/liblumen_mobile.so" --language swift --no-format --out-dir apple/build/bridge
 mv apple/build/bridge/LumenCore.swift apple/Generated/
-mv apple/build/bridge/LumenCoreFFI.h "$framework/ios-arm64/Headers/"
-mv apple/build/bridge/LumenCoreFFI.modulemap "$framework/ios-arm64/Headers/module.modulemap"
+mv apple/build/bridge/LumenCoreFFI.h "$framework/ios-arm64/Headers/LumenCoreFFI/"
+mv apple/build/bridge/LumenCoreFFI.modulemap "$framework/ios-arm64/Headers/LumenCoreFFI/module.modulemap"
 cp "$out/$target/release/liblumen_mobile.a" "$framework/ios-arm64/"
 # What `xcodebuild -create-xcframework` writes on a Mac.
 cat > "$framework/Info.plist" <<'PLIST'

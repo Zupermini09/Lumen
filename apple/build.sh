@@ -16,11 +16,13 @@ cargo build -p lumen-mobile
 out=$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 
 rm -rf apple/Generated apple/build
-mkdir -p apple/Generated apple/build/headers
+# In a folder of its own, or it would lie on top of the module map of another library.
+headers=apple/build/headers/LumenCoreFFI
+mkdir -p apple/Generated "$headers"
 cargo run -q -p lumen-mobile --features bindgen --bin uniffi-bindgen -- generate "$out/debug/liblumen_mobile.dylib" --language swift --no-format --out-dir apple/build/bridge
 mv apple/build/bridge/LumenCore.swift apple/Generated/
-mv apple/build/bridge/LumenCoreFFI.h apple/build/headers/
-mv apple/build/bridge/LumenCoreFFI.modulemap apple/build/headers/module.modulemap
+mv apple/build/bridge/LumenCoreFFI.h "$headers/"
+mv apple/build/bridge/LumenCoreFFI.modulemap "$headers/module.modulemap"
 
 libraries=()
 for target in "${targets[@]}"; do libraries+=(-library "$out/$target/$folder/liblumen_mobile.a" -headers apple/build/headers); done

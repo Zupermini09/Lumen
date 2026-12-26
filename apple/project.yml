@@ -9,6 +9,11 @@ settings:
     MARKETING_VERSION: "0.3.1"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
+packages:
+  # Plays films on iPhone: mpv, as Streamyfin builds it.
+  MPVKit: { path: MPVKit }
+  # Plays films on Apple TV: FFmpeg reads the file as it is, Apple's own player shows it.
+  AetherEngine: { url: "https://github.com/superuser404notfound/AetherEngine", exactVersion: 7.86.0 }
 targetTemplates:
   App:
     type: application
@@ -41,6 +46,10 @@ targets:
   Lumen:
     templates: [App]
     platform: iOS
+    sources: [Phone, { path: Streamyfin, excludes: [README.md, LICENSE.txt, Fonts/OFL.txt] }]
+    dependencies:
+      - package: MPVKit
+        product: MPV
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -48,6 +57,10 @@ targets:
   LumenTV:
     templates: [App]
     platform: tvOS
+    deploymentTarget: "18.0"
+    sources: [TV]
+    dependencies:
+      - package: AetherEngine
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "3"

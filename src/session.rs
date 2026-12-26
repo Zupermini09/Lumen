@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use lumen_core::relay::Relay;
+
 use crate::config::{Settings, SubtitleMode};
 use crate::jellyfin::playback::{Plan, PlanError, PlanRequest, Report, ReportKind, Reporter};
 use crate::jellyfin::{Client, Item, MediaSource, Segment, Stream, TICKS_PER_MS};
@@ -175,9 +177,16 @@ pub struct Picks {
     pub subtitle: Option<Option<i32>>,
 }
 
+/// What to ask the server for at first. The same for a video that is only looked at and one that is played, so that what
+/// was prepared for the one fits the other.
+pub fn first_request(item: &Item, max_bitrate: Option<i64>, picks: &Picks) -> PlanRequest {
+    PlanRequest { item_id: item.id.clone(), audio_only: item.is_audio(), max_bitrate, source_id: picks.source.clone(), ..Default::default() }
+}
+
 pub struct Session {
     pub item: Item,
     client: Client,
+    relay: Relay,
     engines: Arc<Engines>,
     settings: Settings,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -213,7 +222,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(client: Client, engines: Arc<Engines>, reporter: Arc<Reporter>, settings: &Settings, (item, start_ms, picks): (Item, i64, Picks), wake: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new((client, relay): (Client, Relay), engines: Arc<Engines>, reporter: Arc<Reporter>, settings: &Settings, (item, start_ms, picks): (Item, i64, Picks), wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (send, segments_loading) = channel();
         let (segment_client, id) = (client.clone(), item.id.clone());
         std::thread::spawn(move || send.send(segment_client.segments(&id)));
@@ -221,6 +230,7 @@ impl Session {
             length_ms: item.runtime_ms(),
             item,
             client,
+            relay,
             engines,
             settings: settings.clone(),
             wake: Arc::new(wake),
@@ -263,13 +273,15 @@ impl Session {
     fn open_next(&mut self) {
         let (send, receive) = channel();
         let (client, engines, settings, wake) = (self.client.clone(), self.engines.clone(), self.settings.clone(), self.wake.clone());
+        // After trouble the player gets the file from the server itself.
+        let relay = (self.reconnects == 0).then(|| self.relay.clone());
         let (mut remaining, mut history) = (std::mem::take(&mut self.remaining), std::mem::take(&mut self.history));
-        let request = PlanRequest { item_id: self.item.id.clone(), audio_only: self.item.is_audio(), max_bitrate: self.max_bitrate, source_id: self.picks.source.clone(), ..Default::default() };
+        let request = first_request(&self.item, self.max_bitrate, &self.picks);
         let open = OpenRequest { start_ms: self.position_ms, volume: self.volume, muted: self.muted, rate: self.rate, ..Default::default() };
         let picks = self.picks.clone();
         self.stage = Stage::Working(receive);
         std::thread::spawn(move || {
-            let outcome = work(&client, &engines, &settings, &wake, request, open, picks, &mut remaining, &mut history);
+            let outcome = work(&client, relay.as_ref(), &engines, &settings, &wake, request, open, picks, &mut remaining, &mut history);
             let _ = send.send(Work { outcome, history, remaining });
             wake();
         });
@@ -428,11 +440,11 @@ impl Session {
         if step.convert && slow {
             self.say("This video is too heavy for this computer, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && slow {
-            self.say("This video is too heavy for VLC on this computer, so Lumen is using mpv");
+            self.say("This video is a lot of work for this computer, so Lumen switched to another way of playing it");
         } else if step.convert && !self.history.is_empty() {
             self.say("This file did not play directly, so your server is converting it");
         } else if step.engine == EngineKind::Mpv && engine_failed && !std::mem::replace(&mut self.told_backup, true) {
-            self.say("VLC is not working, so Lumen is using mpv");
+            self.say("Lumen switched to another way of playing this video");
         }
         if !self.announced {
             self.announced = true;
@@ -464,7 +476,7 @@ impl Session {
             self.report(ReportKind::Stop);
             self.stage = Stage::Failed(Failure {
                 title: "The connection was lost".into(),
-                message: "Lumen kept losing the stream from your server. Check your internet connection, then press Try again to continue where you were.".into(),
+                message: "Lumen kept losing the connection to your server. Check your internet connection, then press Try again to continue where you were.".into(),
                 engines: Vec::new(),
                 details: format!("{}: {reason}", step.engine.name()),
             });
@@ -807,6 +819,7 @@ impl Drop for Session {
 #[allow(clippy::too_many_arguments)]
 fn work(
     client: &Client,
+    relay: Option<&Relay>,
     engines: &Engines,
     settings: &Settings,
     wake: &Arc<dyn Fn() + Send + Sync>,
@@ -827,7 +840,12 @@ fn work(
             }
         };
         let mut request = PlanRequest { convert: step.convert, ..request.clone() };
-        let mut plan = match client.plan(&request) {
+        let relay = relay.filter(|_| !history.iter().any(|(_, t)| matches!(t, Trouble::Playback(_))));
+        let asked = match relay {
+            Some(relay) => relay.plan(client, &request),
+            None => client.plan(&request),
+        };
+        let mut plan = match asked {
             Ok(plan) => plan,
             // The conversion was a last resort; the story is what happened before it.
             Err(PlanError::NoStream { .. }) if step.convert && !history.is_empty() => {
@@ -858,7 +876,7 @@ fn work(
         let wake = wake.clone();
         let sink = Arc::new(FrameSink::new(move || wake()));
         let open = OpenRequest {
-            url: plan.url.clone(),
+            url: relay.filter(|_| !plan.converted).map_or_else(|| plan.url.clone(), |r| r.address(&plan.url)),
             video: (!request.audio_only).then_some(plan.hint),
             hardware_decoding: step.hardware,
             ..open.clone()

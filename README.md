@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon/lumen-256.png" width="112" alt=""></p>
 <h1 align="center">Lumen</h1>
-<p align="center">A native Jellyfin app for Mac, Windows, Linux, Android and Android TV.</p>
+<p align="center">A native Jellyfin app for Mac, Windows, Linux, Android, iPhone, iPad and your TV.</p>
 
 Lumen is written in Rust and draws everything itself: no browser inside, so menus open the moment you click them, also
 in the middle of a 4K film.
@@ -150,8 +150,9 @@ android/build.sh
 
 ### iPhone, iPad and Apple TV
 
-`apple/` is the app for iPhone, iPad and Apple TV, written in SwiftUI. It works on a real Apple TV 4K, HDR included. It is
-not in the releases, so you build it and put it on your device yourself. You need a Mac with Xcode and its iOS or tvOS
+`apple/` is the app for iPhone and iPad (iOS 17 or newer) and Apple TV (tvOS 18 or newer), written in SwiftUI. Both play
+the original file: the iPhone with mpv, the Apple TV with Apple's own player and FFmpeg in front of it. It is not in the
+releases, so you build it and put it on your device yourself. You need a Mac with Xcode and its iOS or tvOS
 platform, and `brew install xcodegen`. This makes the project:
 
 ```bash
@@ -181,3 +182,11 @@ This puts Lumen on the iPhone that is plugged in. The seven days count here too.
 ## Licence
 
 [GPL-3.0](LICENSE). VLC and mpv belong to their makers. Lumen is not part of the Jellyfin project.
+
+The apps for Apple devices stand on the work of others:
+
+- The player for iPhone and iPad comes from [Streamyfin](https://github.com/streamyfin/streamyfin) (MPL-2.0), see
+  [`apple/Streamyfin`](apple/Streamyfin/README.md), with its [build of mpv](https://github.com/streamyfin/MPVKit)
+  (LGPL-3.0).
+- The player for Apple TV is [AetherEngine](https://github.com/superuser404notfound/AetherEngine) (LGPL-3.0), the one that
+  [Swiftly](https://github.com/paulherter/swiftly-player) uses too.

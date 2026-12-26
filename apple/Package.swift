@@ -10,13 +10,16 @@ let package = Package(
     name: "Lumen",
     platforms: [.iOS(.v17)],
     products: [.library(name: "Lumen", targets: ["Lumen"])],
+    dependencies: [.package(path: "MPVKit")],
     targets: [
         .target(
             name: "Lumen",
-            dependencies: ["LumenCoreFFI"],
+            dependencies: ["LumenCoreFFI", .product(name: "MPV", package: "MPVKit")],
             path: ".",
-            exclude: ["Resources", "build", "build.sh", "build-linux.sh", "project.yml", "xtool.yml", "Info-xtool.plist"],
-            sources: ["Sources", "Generated"],
+            // The player for Apple TV stays out, xtool only builds for iPhone and iPad.
+            exclude: ["Resources", "build", "build.sh", "build-linux.sh", "project.yml", "xtool.yml", "Info-xtool.plist", "MPVKit", "TV",
+                      "Streamyfin/Fonts", "Streamyfin/LICENSE.txt", "Streamyfin/README.md"],
+            sources: ["Sources", "Generated", "Phone", "Streamyfin"],
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("SystemConfiguration"), .unsafeFlags(madeFor)]
         ),
         .binaryTarget(name: "LumenCoreFFI", path: "build/LumenCoreFFI.xcframework"),
